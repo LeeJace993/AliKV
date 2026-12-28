@@ -9,7 +9,7 @@
 | node3 · 141.61.84.149 | etcd、Master、target | 同左 |
 | node2 · .247 和 node4 · .151 | 不参与 | 每台一个 target |
 | SPDK 数据面 | 单个 udma 设备，关闭 bonding 和多路径 | bonding 设备，BALANCE + IODIE |
-| 物理段 | node3 专用盘清单，每盘一个 NSID | 每台 11 块，共 44 个 NSID |
+| 物理段 | node3 默认 7 块，每盘一个 NSID | 每台 11 块，共 44 个 NSID |
 | Master | 关闭 exclusive 和 auto-plan | 开启 exclusive 和 auto-plan，medium 为 nof |
 | vLLM 客户端 | MC_MEM_REPLICA_NUM=0，MC_NOF_REPLICA_NUM=1 | 清除这两个覆盖值 |
 | ReadCache | 关闭 | 默认每台 512 MiB，按盘向下取整分配 |
@@ -27,8 +27,8 @@ python3 ali_bench.py ui --scenario nof-2node
 ```
 
 - 网页下载的文件名为场景名加 `.json`。可用 `-c 已有配置.json` 生成预填的页面，也可直接编辑 [cluster.json](../Services-Deployment-ali/cluster.json) 的副本。两套配置分别保存，避免裸设备和 bonding 设备互相覆盖。
-- 四节点页的“每台 Target 盘数”对应 `disks_per_target`。“每卷成员数”对应 `member_count`，传给 Master 的 `--vsegment_member_count`。从 4 改为 8 不会改变 44 块盘的注册数量。变更布局需停旧轮后用新 tag 和新 etcd 数据目录重新规划。Grafana 只读监控。
-- 每台列出实际允许覆盖数据的 NVMe 控制器 BDF，格式如 `0000:81:00.0`。不同机器允许同一地址。可在各机用 `lsblk -o NAME,TYPE,SIZE,FSTYPE,PTTYPE,MOUNTPOINTS,RO,SERIAL` 和 `readlink -f /sys/block/nvme*n*` 核对。工具不沿用 JD 排除盘 UUID，不自动补盘，不组 RAID0。禁止使用系统盘、业务盘或需保留数据的裸盘。**接管会改变驱动绑定，压测会覆盖盘上数据。stop 仅恢复驱动，不能恢复数据。**
+- 两个页面的 SSD_COUNT 对应 `scenarios.<场景>.disks_per_target`，只填数量即可。两节点默认 7，四节点每台默认 11。“每卷成员数”对应 `member_count`，传给 Master 的 `--vsegment_member_count`。从 4 改为 8 不会改变 44 块盘的注册数量。变更布局需停旧轮后用新 tag 和新 etcd 数据目录重新规划。Grafana 只读监控。
+- 默认按 PCI 地址升序选取前 N 块符合条件的 NVMe 盘。跳过分区、文件系统、挂载、只读、被占用、有多命名空间或已有归属记录的盘，盘数不足即失败。若只允许用指定盘，展开高级选项，按节点填写完整清单，格式如 `0000:81:00.0`。不同机器允许同一地址。可在各机用 `lsblk -o NAME,TYPE,SIZE,FSTYPE,PTTYPE,MOUNTPOINTS,RO,SERIAL` 和 `readlink -f /sys/block/nvme*n*` 核对。工具不沿用 JD 排除盘 UUID，不自动补盘，不组 RAID0。禁止使用系统盘、业务盘或需保留数据的裸盘。**接管会改变驱动绑定，压测会覆盖盘上数据。stop 仅恢复驱动，不能恢复数据。**
 - 4 个成员指 4 个不同的物理段。调度器可能在同一主机选多个段。启动检查所有 ACTIVE 卷合起来覆盖四台主机。回放前后记录每卷实际分布。
 - v8 的每成员 extent 为 120022106112 B，32 个分区。每盘每分区可用槽数近似为盘容量除以 32 再除以 extent，向下取整，每盘最多计入预建卷数。所有盘合计需至少达到成员数乘预建卷数，默认每分区需 20 个槽。小盘请按实际可用容量调小 extent，保持条带整倍数。注册成功但容量未形成时核对 Master 的 quota 日志。
 
@@ -61,7 +61,9 @@ read -rsp 'Grafana password ' GF_SECURITY_ADMIN_PASSWORD && echo
 export VLLM_API_KEY GF_SECURITY_ADMIN_PASSWORD
 ```
 
-先在各机执行 precheck，全部通过后，在各机相近时间启动 start。不要等第一台 start 退出才启动下一台。启动超时默认 900 秒。precheck 检查镜像是否存在，镜像内二进制和设备兼容性仍需在启动时验证。
+先在各机执行 precheck，核对输出的盘名、BDF 和容量。自动筛选无法识别无文件系统的原始业务数据，请确认候选盘均可覆盖。预检会把选中的 BDF 写到 `outputs/<tag>/precheck/<node>.json`。同轮 start 会重新核对，候选盘变化时拒绝启动。直接 start 或 all 会在启动时自行预检。容器持锁复查选中的盘，stop 只使用本轮 instances.json 和归属记录恢复。
+
+全部通过后，在各机相近时间启动 start。不要等第一台 start 退出才启动下一台。启动超时默认 900 秒。precheck 检查镜像是否存在，镜像内二进制和设备兼容性仍需在启动时验证。
 
 ```bash
 python3 ali_bench.py precheck "${args[@]}"

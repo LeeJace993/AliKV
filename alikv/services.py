@@ -112,7 +112,7 @@ def name(role):
     return "alikv-" + role
 
 
-def command(c, node, role):
+def command(c, node, role, selected_bdfs=None):
     cfg = c.cfg
     base = c.run / node / "config"
     args = ["run", "--detach", "--pull=never", "--name", name(role), "--network", "host",
@@ -120,7 +120,7 @@ def command(c, node, role):
             "--log-opt", "max-size=256m", "--log-opt", "max-file=4"]
     if c.nof and role not in ("grafana", "prometheus"):
         from . import nof
-        return nof.command(c, node, role, args)
+        return nof.command(c, node, role, args, selected_bdfs)
     image = c.images[role]
     if role == "prometheus":
         return args + ["-v", f"{base}/prometheus.yml:/etc/prometheus/prometheus.yml:ro",

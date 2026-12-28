@@ -82,7 +82,7 @@
     "nof-2node": {
       "master": "node3", "driver": "node1", "targets": ["node3"],
       "suite": "replay", "forced": true, "offload": false,
-      "urma_dev": "raw", "read_cache_mib": 0, "vsegment": false
+      "urma_dev": "raw", "disks_per_target": 7, "read_cache_mib": 0, "vsegment": false
     },
     "nof-vsegment-4node": {
       "master": "node3", "driver": "node1", "targets": ["node1", "node2", "node3", "node4"],

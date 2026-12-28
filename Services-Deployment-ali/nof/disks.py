@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify explicitly listed whole NVMe SSDs for SPDK takeover.
+"""Select N eligible NVMe SSDs or verify a pinned list for SPDK takeover.
 
 The takeover script independently checks mounts, swap, LVM, md and protected
 PCI controllers immediately before binding. This selector fails closed if an
@@ -121,6 +121,20 @@ def claimed_devices(root, pci_devices, owner_uid, slot):
     return claimed
 
 
+def auto_disks(devices, sys_block, pci_devices, count, excluded):
+    # Binding affects every namespace. Exclude an entire controller if a
+    # sibling exists, even if that sibling is in use or absent from lsblk.
+    namespaces = {}
+    for path in sys_block.glob("nvme*n*"):
+        matches = BDF.findall(str(path.resolve()))
+        if matches:
+            namespaces.setdefault(matches[-1], []).append(path.name)
+    candidates = {names[0] for names in namespaces.values() if len(names) == 1}
+    eligible = [d for d in devices if d.get("name") in candidates]
+    selected = choose_disks(eligible, sys_block, pci_devices, count, excluded)
+    return listed_disks(devices, sys_block, pci_devices, [b for b, _, _ in selected], excluded)
+
+
 def listed_disks(devices, sys_block, pci_devices, requested, excluded):
     # Check all namespaces on each controller before filtering filesystem signatures.
     selected = {}
@@ -143,12 +157,15 @@ def listed_disks(devices, sys_block, pci_devices, requested, excluded):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("count", type=int)
-    parser.add_argument("--bdfs", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--bdfs")
+    mode.add_argument("--auto", action="store_true")
+    parser.add_argument("--print-bdfs", action="store_true")
     parser.add_argument("--shared-root", type=Path)
     parser.add_argument("--owner-uid", default="")
     parser.add_argument("--store-slot", type=int, choices=(0, 1), default=0)
     args = parser.parse_args()
-    if args.count < 1 or args.count != len(args.bdfs.split(",")):
+    if args.count < 1 or (not args.auto and args.count != len(args.bdfs.split(","))):
         parser.error("count must match explicit PCI list")
     try:
         pci_devices = Path("/sys/bus/pci/devices")
@@ -161,15 +178,18 @@ def main():
              "NAME,TYPE,FSTYPE,PTTYPE,MOUNTPOINTS,RO,SIZE"],
             capture_output=True, text=True, check=True,
         )
-        disks = listed_disks(json.loads(result.stdout)["blockdevices"],
-                             Path("/sys/block"), pci_devices,
-                             args.bdfs.split(","), excluded)
+        devices = json.loads(result.stdout)["blockdevices"]
+        if args.auto:
+            disks = auto_disks(devices, Path("/sys/block"), pci_devices, args.count, excluded)
+        else:
+            disks = listed_disks(devices, Path("/sys/block"), pci_devices,
+                                 args.bdfs.split(","), excluded)
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"dedicated NVMe check failed: {exc}", file=sys.stderr)
         return 1
     for bdf, name, size in disks:
         print(f"selected {name} BDF={bdf} size={size}", file=sys.stderr)
-    print(",".join(name for _, name, _ in disks))
+    print(",".join(bdf if args.print_bdfs else name for bdf, name, _ in disks))
     return 0
 
 

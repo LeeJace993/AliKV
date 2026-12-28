@@ -36,7 +36,7 @@ def validate(c):
         pattern = r"bonding_dev_[0-9]+" if vseg else r"udma[\w.-]+"
         require(device == "auto" or re.fullmatch(pattern, device), f"{node} 设备类型不匹配")
     for node in c.stores:
-        bdfs = cfg["disks"][node]
+        bdfs = pins(c, node)
         require(isinstance(bdfs, list) and len(bdfs) == len(set(bdfs)) and
                 all(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", b) for b in bdfs),
                 f"{node} 请填写唯一的 NVMe PCI BDF")
@@ -50,15 +50,25 @@ def validate(c):
                 and mode["extent_bytes"] % mode["stripe_bytes"] == 0, "VSegment 几何参数非法")
 
 
+def pins(c, node):
+    return c.nof.get("disks", {}).get(node, [])
+
+
+def disk_count(c, node):
+    if c.nof["bdev"] == "null":
+        return 1
+    # Legacy bare configurations only contained an explicit list.
+    return c.mode.get("disks_per_target", len(pins(c, node)))
+
+
 def validate_disks(c):
     if c.nof["bdev"] == "null":
         return
     for node in c.stores:
-        require(c.nof["disks"][node], f"未配置 {node} 专用测试盘，拒绝自动选盘")
-    if c.mode["vsegment"]:
-        count = c.mode["disks_per_target"]
-        for node in c.stores:
-            require(len(c.nof["disks"][node]) == count, f"{node} 应填写 {count} 块专用盘的 BDF")
+        count = disk_count(c, node)
+        require(type(count) is int and count > 0, f"{node} SSD_COUNT 必须为正整数")
+        require(not pins(c, node) or len(pins(c, node)) == count,
+                f"{node} 指定盘数量应为 {count}，留空则按数量自动选盘")
 
 
 def owner(c, node):
@@ -100,7 +110,7 @@ def master(c):
     return cmd
 
 
-def command(c, node, role, args):
+def command(c, node, role, args, selected_bdfs=None):
     cfg, mode, image = c.nof, c.mode, c.images[role]
     folder = c.run / node / role
     if role == "etcd":
@@ -121,7 +131,7 @@ def command(c, node, role, args):
                    NOF_TARGET_PORT=str(c.ports["target"]), NOF_TARGET_NQN=nqn(c, node),
                    NOF_TARGET_SUBSYS_SN="ALI" + owner(c, node).replace("-", "")[:16],
                    NOF_NVME_OWNER_UID=owner(c, node), POD_UID=owner(c, node),
-                   ALI_BDFS=",".join(cfg["disks"][node]), SSD_COUNT=str(len(cfg["disks"][node])),
+                   ALI_BDFS=",".join(selected_bdfs or pins(c, node)), SSD_COUNT=str(disk_count(c, node)),
                    NOF_READ_CACHE_ENABLED=str(int(mode["read_cache_mib"] > 0)),
                    NOF_READ_CACHE_MIB=str(mode["read_cache_mib"]),
                    NOF_TARGET_LOGFILE="/var/log/mooncake/nvmf_tgt.log", NOF_SKIP_VFIO_RESTORE="1")
@@ -178,7 +188,7 @@ def layout_coverage(segments, views):
 def check_storage(c):
     # Bare mode does not publish exclusive CVM descriptors on dc5d301d.
     expected = {(c.nodes[n], str(i), nqn(c, n)) for n in c.stores
-                for i in range(1, 1 + (1 if c.nof["bdev"] == "null" else len(c.nof["disks"][n])))}
+                for i in range(1, 1 + disk_count(c, n))}
     validate_disks(c)
     if c.mode["vsegment"]:
         segments = http(c.url("cvm", "/segment_view"))["segments"]
@@ -211,11 +221,30 @@ def check_storage(c):
         require(len(values) == 1 and math.isfinite(values[0][1]) and values[0][1] > 0, f"{key} 未就绪")
 
 
-def disk_command(c, node, release=False):
-    disks = c.nof["disks"][node]
+def disk_command(c, node, release=False, selected_bdfs=None):
+    count = disk_count(c, node)
+    disks = selected_bdfs or pins(c, node)
     script = "nof_nvme_cleanup.py" if release else "disks.py"
-    return [sys.executable, "-B", str(SCRIPTS / script), "release" if release else str(len(disks)),
-            "--shared-root", CLAIMS, "--owner-uid", owner(c, node), "--bdfs", ",".join(disks)]
+    args = [sys.executable, "-B", str(SCRIPTS / script), "release" if release else str(count),
+            "--shared-root", CLAIMS, "--owner-uid", owner(c, node)]
+    if not release:
+        args.append("--print-bdfs")
+    if disks:
+        require(len(disks) == count and len(set(disks)) == count, "本轮磁盘记录数量不符")
+        require(not pins(c, node) or set(pins(c, node)) == set(disks), "本轮磁盘与指定盘不符")
+        return args + ["--bdfs", ",".join(disks)]
+    require(not release, "缺少本轮选盘记录，禁止重新选盘恢复")
+    return args + ["--auto"]
+
+
+def select_disks(c, node):
+    result = subprocess.run(disk_command(c, node), stdout=subprocess.PIPE, text=True)
+    require(result.returncode == 0, "专用测试盘检查失败")
+    disks = result.stdout.strip().split(",")
+    require(len(set(disks)) == len(disks) == disk_count(c, node)
+            and all(re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", d) for d in disks),
+            "选盘结果不完整")
+    return disks
 
 
 def precheck(c, node):
@@ -235,9 +264,9 @@ def precheck(c, node):
                  for driver in ("vfio", "vfio_iommu_type1")]
         require(Path("/sys/bus/pci/drivers/vfio-pci").is_dir() and
                 any(f.exists() and f.read_text().strip() in ("Y", "y", "1") for f in flags), "VFIO 环境与 JD takeover 要求不符，拒绝修改主机配置")
-        require(subprocess.run(disk_command(c, node)).returncode == 0, "专用测试盘检查失败")
+        return select_disks(c, node)
 
 
-def release(c, node):
-    require(subprocess.run(disk_command(c, node, release=True)).returncode == 0,
+def release(c, node, selected_bdfs):
+    require(subprocess.run(disk_command(c, node, release=True, selected_bdfs=selected_bdfs)).returncode == 0,
             "恢复测试盘失败，已保留实例和记录，请检查后重试 stop")

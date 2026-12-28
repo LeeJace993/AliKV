@@ -29,6 +29,7 @@ class NoFTest(unittest.TestCase):
         self.cfg["timeout_s"] = 0
         self.case = json.loads((ROOT / "mp-yh_ali/configs/replay.json").read_text())
         self.cfg["scenarios"][VSEG]["disks_per_target"] = 2
+        self.cfg["scenarios"][BARE]["disks_per_target"] = 2
         for n in self.cfg["nodes"]:
             self.cfg["nof"]["disks"][n] = ["0000:01:00.0", "0000:02:00.0"]
 
@@ -78,7 +79,8 @@ class NoFTest(unittest.TestCase):
 
     def test_disk_guards(self):
         self.cfg["nof"]["disks"]["node3"] = []
-        with self.assertRaisesRegex(ValueError, "专用测试盘"):
+        self.cfg["scenarios"][BARE]["disks_per_target"] = 0
+        with self.assertRaisesRegex(ValueError, "SSD_COUNT"):
             deploy.Deployment(self.cluster(BARE), "node3").precheck()
         self.cfg["nof"]["bdev"] = "null"
         with self.assertRaisesRegex(ValueError, "Null"):
@@ -87,7 +89,59 @@ class NoFTest(unittest.TestCase):
             bench.run(self.cluster(BARE), self.case, "x")
         self.assertNotIn(nof.CLAIMS, str(services.command(self.cluster(BARE), "node3", "target")))
 
-    def test_explicit_pci_only(self):
+    def test_count_only_profiles(self):
+        cfg = json.loads((ROOT / "Services-Deployment-ali/cluster.json").read_text())
+        for scene, count in [(BARE, 7), (VSEG, 11)]:
+            c = Cluster(cfg, scene, "auto", self.out)
+            nof.validate_disks(c)
+            for n in c.stores:
+                self.assertIn(f"SSD_COUNT={count}", services.command(c, n, "target"))
+                self.assertIn("--auto", nof.disk_command(c, n))
+                self.assertNotIn("--bdfs", nof.disk_command(c, n))
+                with self.assertRaisesRegex(ValueError, "禁止重新选盘"):
+                    nof.disk_command(c, n, release=True)
+            c.mode["disks_per_target"] = 7 if count == 11 else 11
+            nof.validate_disks(c)
+            self.assertIn(f"SSD_COUNT={c.mode['disks_per_target']}", services.command(c, "node3", "target"))
+
+    def test_selected_disks_pinned_through_stop(self):
+        self.cfg["nof"]["disks"]["node3"] = []
+        c = self.cluster(BARE)
+        d = deploy.Deployment(c, "node3")
+        bdfs = ["0000:01:00.0", "0000:03:00.0"]
+        with patch("alikv.nof.subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=",".join(bdfs) + "\n")):
+            d.selected_bdfs = nof.select_disks(c, d.node)
+        self.assertIn("ALI_BDFS=" + ",".join(bdfs), d.plan()["target"])
+        self.assertFalse(c.nof["disks"][d.node])
+        d.save()
+        restored = deploy.Deployment(c, d.node)
+        with patch("alikv.deploy.local_ip"):
+            restored.load()
+        cmd = nof.disk_command(c, d.node, release=True, selected_bdfs=restored.selected_bdfs)
+        self.assertEqual(cmd[-2:], ["--bdfs", ",".join(bdfs)])
+        self.assertNotIn("--auto", cmd)
+
+    def test_changed_selection_blocks_launch(self):
+        self.cfg["nof"]["disks"]["node3"] = []
+        d = deploy.Deployment(self.cluster(BARE), "node3")
+        d.selected_bdfs = ["0000:01:00.0", "0000:03:00.0"]
+        with patch.object(d, "precheck"), patch.object(d, "launch") as launch:
+            d.execute("precheck")
+            d.selected_bdfs[1] = "0000:02:00.0"
+            with self.assertRaisesRegex(ValueError, "候选盘"):
+                d.start()
+            launch.assert_not_called()
+
+    def test_legacy_pinned_list(self):
+        self.cfg["scenarios"][BARE].pop("disks_per_target")
+        c = self.cluster(BARE)
+        nof.validate_disks(c)
+        self.assertEqual(nof.disk_count(c, "node3"), 2)
+        self.assertIn("--bdfs", nof.disk_command(c, "node3"))
+        self.assertNotIn("--auto", nof.disk_command(c, "node3"))
+
+    def test_pci_selection(self):
         mod = helper("disks")
         block, pci = self.out / "block", self.out / "pci"
         block.mkdir()
@@ -101,13 +155,22 @@ class NoFTest(unittest.TestCase):
             (block / name).symlink_to(dev)
             devices.append(dict(name=name, size=1024, type="disk"))
         selected = [dev.name]
+        auto = mod.auto_disks
+        self.assertEqual(auto(devices[::-1], block, pci, 1, set())[0][1], "nvme1n1")
+        self.assertEqual(len(auto(devices, block, pci, 2, set())), 2)
+        self.assertEqual(auto(devices, block, pci, 1, {"0000:01:00.0"})[0][1], "nvme2n1")
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            auto(devices, block, pci, 3, set())
         self.assertEqual(mod.listed_disks(devices, block, pci, selected, set())[0][1], "nvme2n1")
-        for bad in ({"fstype": "ext4"}, {"mountpoints": ["/"]}, {"children": [{}]}, {"ro": True}):
+        for bad in ({"fstype": "ext4"}, {"mountpoints": ["/"]}, {"children": [{}]}, {"ro": True}, {"pttype": "gpt"}):
+            self.assertEqual(auto([dict(devices[0], **bad), devices[1]], block, pci, 1, set())[0][1], "nvme2n1")
             with self.assertRaises(ValueError):
                 mod.listed_disks([devices[0], dict(devices[1], **bad)], block, pci, selected, set())
         with self.assertRaises(ValueError):
             mod.listed_disks(devices, block, pci, selected, set(selected))
         (block / "nvme2n2").symlink_to(dev)
+        with self.assertRaisesRegex(ValueError, "found 1"):
+            auto(devices, block, pci, 2, set())
         with self.assertRaises(ValueError):
             mod.listed_disks(devices, block, pci, selected, set())
 

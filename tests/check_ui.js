@@ -21,7 +21,17 @@ for (const file of process.argv.slice(2)) {
     const context = vm.createContext({document, Blob, URL: {createObjectURL() {}}, setTimeout() {}})
     vm.runInContext(source, context)
     const valid = () => vm.runInContext("validate()", context)
+    assert.equal(valid(), true)
+    const scenario = elements.member_count ? "nof-vsegment-4node" : "nof-2node"
+    assert.equal(elements.disks_per_target.value, elements.member_count ? 11 : 7)
+    elements.disks_per_target.value = 0
     assert.equal(valid(), false)
+    elements.disks_per_target.value = 7
+    elements.save.onclick()
+    assert.equal(saved.scenarios[scenario].disks_per_target, 7)
+    assert.deepEqual(saved.nof.disks.node3, [])
+    elements.disks_per_target.value = 11
+    assert.equal(valid(), true)
     const disks = Array.from({length: 11}, (_, i) => "0000:" + String(i).padStart(2,"0") + ":00.0")
     for (const id in elements) {
         if (id.startsWith("pci-")) elements[id].value = disks.join("\n")

@@ -8,7 +8,7 @@ python3 ali_bench.py ui --scenario nof-2node
 python3 ali_bench.py plan --scenario nof-vsegment-4node
 ```
 
-用浏览器打开输出的 HTML，填写参数后下载 JSON。用 `-c 文件名.json` 传给各节点同一份配置。真实运行需核对团队镜像和专用盘 BDF。压测会覆盖测试盘上的数据。CLI 未指定场景时仍沿用原 dram 默认值，NoF 请显式传入场景名。原 [DRAM 操作手册](runbook/DRAM.md) 保留。
+用浏览器打开输出的 HTML，填写参数后下载 JSON。用 `-c 文件名.json` 传给各节点同一份配置。两节点默认 7 块盘，四节点每台默认 11 块。只需设置 SSD_COUNT，BDF 可留空。实跑前核对团队镜像和 precheck 选盘结果。压测会覆盖选中盘的数据。CLI 未指定场景时仍沿用原 dram 默认值，NoF 请显式传入场景名。原 [DRAM 操作手册](runbook/DRAM.md) 保留。
 
 参照 JD v8 把服务生命周期和工作负载分开。这里是节点本地 CLI。每台机器只管自己的 Docker，通过 Prometheus 的轮次标签、Mooncake 容量和 HTTP 接口协调启动。没有 SSH、跨主机文件复制或常驻管理后端。Grafana 用来看指标，服务管理和压测用命令行。
 

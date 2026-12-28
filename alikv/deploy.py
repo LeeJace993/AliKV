@@ -38,9 +38,11 @@ class Deployment:
         self.state = self.path / "instances.json"
         self.ids = {}
         self.images = {}
+        self.selected_bdfs = None
+        self.selection = c.run / "precheck" / (node + ".json")
 
     def plan(self):
-        return {role: DOCKER + services.command(self.c, self.node, role) for role in self.roles}
+        return {role: DOCKER + services.command(self.c, self.node, role, self.selected_bdfs) for role in self.roles}
 
     def precheck(self):
         c, cfg = self.c, self.c.cfg
@@ -55,7 +57,7 @@ class Deployment:
             self.images[role] = image
             print(role, image)
         if c.nof:
-            nof.precheck(c, self.node)
+            self.selected_bdfs = nof.precheck(c, self.node)
         dirs = [cfg["share"], cfg["cuda"], "/mnt/hugepages"]
         if c.nof:
             dirs = dirs[:2] if "vllm" in self.roles else []
@@ -92,6 +94,7 @@ class Deployment:
         state = json.loads(self.state.read_text())
         require(state["labels"] == self.c.labels, "配置已变更，请使用本轮 cluster.json 和 scenario")
         self.ids = state["ids"]
+        self.selected_bdfs = state.get("selected_bdfs")
 
     def inspect(self, role):
         obj = json.loads(docker("inspect", "--type", "container", self.ids[role]))[0]
@@ -120,17 +123,24 @@ class Deployment:
             (self.path / role / "mooncake").mkdir(parents=True)
         if role == "vllm" and self.c.mode.get("requester_offload"):
             (self.path / role / "buckets").mkdir()
-        self.ids[role] = docker(*services.command(self.c, self.node, role))
+        self.ids[role] = docker(*services.command(self.c, self.node, role, self.selected_bdfs))
         self.save()
         if not self.c.nof and role in ("client", "master"):
             docker("exec", self.ids[role], "spdiag", "start")
 
     def save(self):
-        write(self.state, {"labels": self.c.labels, "ids": self.ids})
+        state = {"labels": self.c.labels, "ids": self.ids}
+        if self.selected_bdfs:
+            state["selected_bdfs"] = self.selected_bdfs
+        write(self.state, state)
 
     def start(self):
         self.precheck()
         c = self.c
+        if self.selected_bdfs and self.selection.exists():
+            checked = json.loads(self.selection.read_text())
+            require(checked == {"labels": c.labels, "bdfs": self.selected_bdfs},
+                    "配置或候选盘自 precheck 后发生变化，停止启动，请重新核对并执行 precheck")
         self.path.mkdir(parents=True)
         write(self.path / "cluster.json", c.cfg)
         write(self.path / "images.json", self.images)
@@ -217,7 +227,7 @@ class Deployment:
                 docker("logs", "--timestamps", cid, log=log)
             if role == "target" and self.c.nof["bdev"] == "nvme":
                 require(self.inspect(role) in ("exited", "created"), "target 未停止，拒绝恢复磁盘")
-                nof.release(self.c, self.node)
+                nof.release(self.c, self.node, self.selected_bdfs)
             docker("rm", cid)
             del self.ids[role]
             self.save()
@@ -227,6 +237,8 @@ class Deployment:
             self.start()
         elif action == "precheck":
             self.precheck()
+            if self.selected_bdfs:
+                write(self.selection, {"labels": self.c.labels, "bdfs": self.selected_bdfs})
         else:
             self.load()
             if action == "status":
