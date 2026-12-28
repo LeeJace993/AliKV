@@ -1,0 +1,4 @@
+{
+  "suite": "prefix", "warmup": 1, "count": 8, "concurrency": [1, 4],
+  "prefix_repeats": 256, "max_tokens": 32, "timeout_s": 180
+}

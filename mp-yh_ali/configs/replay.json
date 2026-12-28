@@ -1,0 +1,12 @@
+{
+  "suite": "replay",
+  "manifest": "data/swe-smith_tool_qwen3_8B.jsonl.gz",
+  "context_length": 30000,
+  "min_task_context_tokens": 8000,
+  "measure_min_prompt_tokens": 0,
+  "seed": 20261011,
+  "count": 32,
+  "concurrency": [8],
+  "warmup": 0,
+  "timeout_s": 28800
+}

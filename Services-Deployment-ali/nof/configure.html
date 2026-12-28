@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>AliKV · NoF 测试配置</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f7;color:#18323f;font:15px/1.6 system-ui,sans-serif}
+main{max-width:1020px;margin:auto;padding:36px 22px}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header{border-bottom:1px solid #c9d6db;padding-bottom:22px}
+strong,small{color:#04675c}small,code,textarea,input{font-family:ui-monospace,monospace}
+h1,h2,p{margin:0}h1{font-size:28px}h2{font-size:18px;margin-bottom:10px}
+p{color:#526975}section{background:white;border:1px solid #d8e2e5;border-radius:12px;padding:22px;margin:18px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:14px 0}
+article{border-top:1px solid #d8e2e5;padding:14px 0 4px}
+label{display:block;font-weight:550;font-size:14px}
+input,textarea{background:#f9fbfc;border:1px solid #b6c8cf;padding:10px;width:100%;margin:5px 0;font-size:15px;color:inherit;border-radius:6px;resize:vertical}
+input:focus,textarea:focus{outline:2px solid #007468}
+.row label{flex:1;min-width:170px}.row .pci{flex:3;min-width:min(330px,100%)}
+button{background:#05665c;color:white;border:none;border-radius:7px;padding:13px 22px;font-weight:650;cursor:pointer}
+button:disabled{background:#a6b4ba;cursor:default}
+#message{max-width:640px;color:#874610}footer{padding:4px 0 22px}
+small{font-size:14px}code{overflow-wrap:anywhere} [hidden]{display:none}
+</style>
+<main>
+<header><div><strong>AliKV　/　NoF</strong><h1 id="title"></h1></div><code>__SCENARIO__</code></header>
+<section id="geometry">
+<h2>VSegment 布局</h2>
+<div class="grid" id="parameters"></div>
+<strong id="total"></strong>
+<p>成员数是每个卷使用的物理段数。每个卷的实际主机分布要看 Master 返回的布局。</p>
+</section>
+<section>
+<h2>节点与设备</h2>
+<p id="tip"></p>
+<p>只填允许覆盖数据的专用 NVMe 整盘。每行一个 PCI BDF，也可用空格或逗号分隔。不同主机可使用相同 BDF。</p>
+<div id="nodes"></div>
+</section>
+<section>
+<h2>本机镜像</h2>
+<div class="grid" id="images"></div>
+<p>镜像名须与节点已有镜像一致。页面不连接 Docker，不发起部署，也不检查磁盘内容。</p>
+</section>
+<footer><div id="message" role="status"></div><button id="save" disabled>下载配置文件</button></footer>
+<code id="plan"></code>
+</main>
+<script>
+"use strict"
+const cfg = __CONFIG__
+const scenario = "__SCENARIO__"
+const mode = cfg.scenarios[scenario], nof = cfg.nof
+const $ = id => document.getElementById(id)
+const filename = scenario + ".json"
+function field(parent, label, id, value, type="text") {
+    const wrap = document.createElement("label")
+    wrap.textContent = label
+    const box = document.createElement(type === "multi" ? "textarea" : "input")
+    if (type === "multi") {
+        wrap.className = "pci"
+        box.rows = 3
+        box.placeholder = "格式示例 0000:xx:00.0"
+    } else {
+        box.type = type
+        if (type === "number") box.min = 0
+    }
+    box.id = id
+    box.value = value
+    wrap.append(box)
+    parent.append(wrap)
+    return box
+}
+$("title").textContent = mode.vsegment ? "四节点 VSegment 配置" : "两节点裸 NoF 配置"
+$("tip").textContent = mode.vsegment ? "光组网使用 bonding 设备，SPDK 选择 BALANCE + IODIE。" :
+    "裸端口使用 udma 设备。关闭 VSegment 和 ReadCache。"
+$("plan").textContent = "python3 ali_bench.py plan --scenario " + scenario + " -c " + filename
+const params = {
+    disks_per_target:"每台 Target 盘数", member_count:"每卷成员数", initial_count:"每分区预建卷数",
+    read_cache_mib:"每台 ReadCache (MiB)", stripe_bytes:"条带大小 (B)", extent_bytes:"每成员 extent (B)"
+}
+if (mode.vsegment) {
+    for (const [key, label] of Object.entries(params)) field($("parameters"), label, key, mode[key], "number")
+} else $("geometry").hidden = true
+const nodes = [...new Set([cfg.server, ...mode.targets])]
+for (const node of nodes) {
+    const card = document.createElement("article")
+    const title = document.createElement("strong")
+    title.textContent = [node, cfg.nodes[node], node === cfg.server ? "vLLM" : "",
+        node === mode.master ? "Master" : "", mode.targets.includes(node) ? "Target" : ""].filter(Boolean).join(" · ")
+    const row = document.createElement("div")
+    row.className = "row"
+    card.append(title, row)
+    $("nodes").append(card)
+    field(row, "URMA 设备", "dev-" + node, nof.devices[node])
+    if (mode.targets.includes(node)) field(row, "专用盘 BDF", "pci-" + node, nof.disks[node].join("\n"), "multi")
+}
+field($("images"), "Mooncake / SPDK", "runtime_image", nof.runtime_image)
+field($("images"), "vLLM / NoF", "vllm_image", nof.vllm_image)
+function validate() {
+    const errors = []
+    if (mode.vsegment) {
+        for (const key of Object.keys(params)) {
+            const value = $(key).valueAsNumber
+            if (!Number.isSafeInteger(value) || value < (key === "read_cache_mib" ? 0 : 1)) errors.push(params[key] + " 无效")
+            mode[key] = value
+        }
+        const count = mode.disks_per_target * mode.targets.length
+        if (mode.member_count > count) errors.push("成员数超过物理段总数")
+        if (mode.stripe_bytes % mode.alignment || mode.extent_bytes % mode.stripe_bytes) errors.push("条带或 extent 未对齐")
+        if (mode.read_cache_mib && mode.read_cache_mib < mode.disks_per_target) errors.push("开启缓存后每盘至少需要 1 MiB")
+        $("total").textContent = count + " 个预期 NSID　·　每卷 " + mode.member_count + " 个成员"
+    }
+    for (const node of nodes) {
+        const dev = $("dev-" + node).value.trim()
+        const valid = mode.vsegment ? /^bonding_dev_[0-9]+$/ : /^udma[\w.-]+$/
+        if (dev !== "auto" && !valid.test(dev)) errors.push(node + " 设备类型不匹配")
+        nof.devices[node] = dev
+        if (!mode.targets.includes(node)) continue
+        const list = $("pci-" + node).value.toLowerCase().split(/[\s,，]+/).filter(Boolean)
+        if (!list.length || (mode.vsegment && list.length !== mode.disks_per_target)) errors.push(node + " 已填 " + list.length + " 块盘，请核对数量")
+        if (new Set(list).size !== list.length || list.some(b => !/^[a-f0-9]{4}:[a-f0-9]{2}:[a-f0-9]{2}\.[0-7]$/.test(b))) errors.push(node + " BDF 重复或格式错误")
+        nof.disks[node] = list
+    }
+    for (const k of ["runtime_image", "vllm_image"]) {
+        nof[k] = $(k).value.trim()
+        if (!nof[k]) errors.push("请填写镜像名")
+    }
+    if (nof.bdev !== "nvme") errors.push("本页只导出 NVMe 实盘配置")
+    $("message").textContent = errors[0] || "配置格式通过，请在每台主机执行 precheck。"
+    $("save").disabled = errors.length > 0
+    return !errors.length
+}
+document.addEventListener("input", validate)
+$("save").onclick = () => {
+    if (!validate()) return
+    const a = document.createElement("a")
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(cfg, null, 2) + "\n"], {type:"application/json"}))
+    a.download = filename
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+}
+validate()
+</script>
+</html>

@@ -1,0 +1,126 @@
+{
+  "nodes": {
+    "node1": "141.61.84.245",
+    "node2": "141.61.84.247",
+    "node3": "141.61.84.149",
+    "node4": "141.61.84.151"
+  },
+  "server": "node1",
+  "clients": ["node2", "node3", "node4"],
+  "driver": "node2",
+  "ports": {
+    "rpc": 50055, "metadata": 18015, "metrics": 19005, "client": 8975,
+    "vllm": 8000, "prometheus": 19090, "grafana": 13000
+  },
+  "images": {
+    "master": "codeagent-mooncake-master:v1.2",
+    "client": "bde3cf612ea0",
+    "vllm": "codeagent-vllm:v1.1",
+    "prometheus": "prom/prometheus:v1.1",
+    "grafana": "grafana/grafana-enterprise:v1.1"
+  },
+  "share": "/home/w50061600/share",
+  "cuda": "/usr/local/cuda-12.9",
+  "ssd": "/mnt/ssd",
+  "min_ssd_free_gib": 220,
+  "model": "Qwen3-8B",
+  "device": "bonding_dev_0",
+  "memory_gib": 144,
+  "timeout_s": 900,
+  "capacity_metric": "master_total_capacity_bytes",
+  "replay_root": "/home/y00909761/KVCacheBenchmark",
+  "v8": {
+    "common": {
+      "MC_RPC_PROTOCOL": "tcp", "MC_YLT_URMA_ENABLE": "0", "MC_STORE_PARTITION_SLOT_COUNT": "32",
+      "MC_RPC_CLIENT_IO_THREADS": "16", "MC_YLT_RPC_POOL_WARMUP": "true",
+      "MC_YLT_RPC_POOL_IDLE_TIMEOUT_MS": "3000000",
+      "MC_YLT_LOG_PATH": "/var/log/mooncake/ylt-rpc.log"
+    },
+    "transport": {
+      "MC_URMA_LOG_REDIRECT": "1",
+      "MC_URMA_BONDING_MULTIPATH_ENABLE": "on", "MC_UB_NUMA_AFFINITY_ENABLE": "on",
+      "MC_UB_NUMA_NODES": "0",
+      "MC_UB_ELECTRICAL_NETWORK_ENABLE": "false"
+    },
+    "service": {
+      "MC_RPC_TIMEOUT_MS": "1000", "MC_RPC_CONNECT_TIMEOUT_MS": "1000",
+      "MC_YLT_RPC_POOL_MAX_CONNECTION": "16", "MC_YLT_RPC_POOL_WARMUP_CONNECTIONS": "16",
+      "MC_YLT_RPC_POOL_SHORT_IDLE_TIMEOUT_MS": "100000"
+    },
+    "requester": {
+      "MC_RPC_TIMEOUT_MS": "30000", "MC_RPC_CONNECT_TIMEOUT_MS": "30000",
+      "MC_YLT_RPC_POOL_MAX_CONNECTION": "24", "MC_YLT_RPC_POOL_WARMUP_CONNECTIONS": "24",
+      "MC_YLT_RPC_POOL_SHORT_IDLE_TIMEOUT_MS": "10000000"
+    }
+  },
+  "nof": {
+    "runtime_image": "mooncake-runtime-nof-vsegment:202612091147.a09e1bd0c",
+    "vllm_image": "alikv-vllm-nof:local",
+    "hugepages": "/mnt/hugepages",
+    "bdev": "nvme",
+    "disks": {"node1": [], "node2": [], "node3": [], "node4": []},
+    "devices": {"node1": "auto", "node2": "auto", "node3": "auto", "node4": "auto"},
+    "ports": {"etcd": 17779, "peer": 17780, "rpc": 17701, "metrics": 17702, "cvm": 17703, "target": 4420},
+    "target_env": {
+      "NOF_REACTOR_COUNT": "6", "NOF_IOBUF_LARGE_BUFSIZE": "1048576",
+      "NOF_IOBUF_LARGE_COUNT": "2048", "NOF_NVME_DELAY_CMD_SUBMIT": "0",
+      "SPDK_URMA_RECV_JFC_COUNT": "6", "SPDK_URMA_SEND_JFC_COUNT": "6",
+      "NOF_WRITE_ACK_POLICY": "backend_complete", "NOF_DIRTY_MIB": "0",
+      "NOF_READ_CACHE_MAX_IO_KIB": "0", "NOF_READ_CACHE_POPULATE_ON_WRITE": "0",
+      "NOF_READ_CACHE_POLICY": "lru", "NOF_READ_CACHE_PROTECTED_PCT": "50",
+      "NOF_MAX_PENDING_WRITES": "1024", "NOF_MAX_DIRTY_AGE_US": "1000000",
+      "SPDK_URMA_TAIL_PROBE": "0", "SPDK_URMA_TARGET_PUSH_PROFILE": "0",
+      "SPDK_URMA_TARGET_DUMP_SEC": "0", "SPDK_READCACHE_FILL_TRACE": "0", "SPDK_READCACHE_INLINE_WAITERS": "1"
+    },
+    "initiator_env": {
+      "MC_NOF_SUBMIT_CHUNK_BYTES": "8388608", "MC_NOF_INFLIGHT_BYTES_LIMIT": "104857600",
+      "MC_NOF_WORKERS": "8", "MC_NOF_QPAIRS_PER_SEGMENT": "4",
+      "MC_NOF_WHOLE_POOL_REGISTER": "1", "MC_VSEGMENT_CREATE_RETRY_TIMEOUT_MS": "5000"
+    }
+  },
+  "scenarios": {
+    "nof-2node": {
+      "master": "node3", "driver": "node1", "targets": ["node3"],
+      "suite": "replay", "forced": true, "offload": false,
+      "urma_dev": "raw", "read_cache_mib": 0, "vsegment": false
+    },
+    "nof-vsegment-4node": {
+      "master": "node3", "driver": "node1", "targets": ["node1", "node2", "node3", "node4"],
+      "suite": "replay", "forced": true, "offload": false,
+      "urma_dev": "bond", "read_cache_mib": 512, "vsegment": true,
+      "disks_per_target": 11, "member_count": 4, "stripe_bytes": 1048576, "extent_bytes": 120022106112,
+      "initial_count": 5, "alignment": 4096
+    },
+    "official-dram": {
+      "segment_gib": 128, "offload": false, "forced": true,
+      "driver": "node1", "suite": "replay", "requester_offload": true
+    },
+    "dram-v8": {
+      "segment_gib": 128, "offload": false, "forced": true,
+      "driver": "node1", "suite": "replay", "v8": true, "requester_offload": true
+    },
+    "dram": {"segment_gib": 128, "offload": false, "forced": true},
+    "hbm":  {"segment_gib": 0, "offload": false, "forced": false},
+    "ssd":  {"segment_gib": 5, "offload": true, "forced": false}
+  },
+  "env": {
+    "MC_STORE_CLIENT_SETUP_RETRIES": "3",
+    "MC_SLICE_SIZE": "1048576",
+    "MC_MAX_WR": "32",
+    "MC_WORKERS_PER_CTX": "2",
+    "MC_NUM_CQ_PER_CTX": "2",
+    "MC_URMA_BONDING_MULTIPATH_ENABLE": "off",
+    "MC_URMA_TRANS_MODE": "RM",
+    "MC_YLT_RPC_POOL_WARMUP": "1",
+    "MC_OFFLOAD_RPC_THREAD_NUM": "16",
+    "MOONCAKE_OFFLOAD_USE_URING": "0",
+    "MOONCAKE_OFFLOAD_BUCKET_KEYS_LIMIT": "1"
+  },
+  "harbor": {
+    "code": "/home/s30085340/codeagent",
+    "venv": "/root/venvs/harbor",
+    "config": "configs/terminal-arm64-opencode.yaml",
+    "terminal": {"root": "/home/terminal-bench-2-1", "list": "local-ready-tasks.txt"},
+    "swebench": {"root": "/home/swe-bench-verified-arm64", "list": "imported-arm64.txt"}
+  }
+}

@@ -1,0 +1,219 @@
+{
+  "_note": "Ali 场景二 DRAM 编排配置（analogous to Services-Deployment cluster.json + service.json and mp-yh cluster/global.json）。scenario 可在命令行用 --scenario 覆盖：dram(默认) / hbm / ssd。",
+  "name": "ali-dram",
+  "ssh": {
+    "exe": "C:/Program Files (x86)/Git/bin/ssh.exe",
+    "user": "root",
+    "port": 22,
+    "private_key": "/c/Users/y00988740/.ssh/urma_diag_key",
+    "opts": [
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "ConnectTimeout=10"
+    ]
+  },
+  "nodes": [
+    {
+      "name": "node1",
+      "ip": "141.61.84.245",
+      "roles": [
+        "monitor",
+        "master",
+        "vllm-8b",
+        "collector"
+      ]
+    },
+    {
+      "name": "node2",
+      "ip": "141.61.84.247",
+      "roles": [
+        "client",
+        "vllm-27b",
+        "harbor"
+      ]
+    },
+    {
+      "name": "node3",
+      "ip": "141.61.84.149",
+      "roles": [
+        "client"
+      ]
+    },
+    {
+      "name": "node4",
+      "ip": "141.61.84.151",
+      "roles": [
+        "client"
+      ]
+    }
+  ],
+  "containers": {
+    "monitor": {
+      "node": "node1",
+      "prometheus": "prometheus",
+      "grafana": "grafana"
+    },
+    "master": {
+      "node": "node1",
+      "container": "codeagent-mooncake-master-1"
+    },
+    "client": {
+      "nodes": [
+        "node2",
+        "node3",
+        "node4"
+      ],
+      "container": "codeagent-mooncake-ssd-client-1"
+    },
+    "vllm_8b": {
+      "node": "node1",
+      "container": "codeagent-vllm-1",
+      "model": "Qwen3-8B",
+      "api_key": "local-token"
+    },
+    "vllm_27b": {
+      "node": "node2",
+      "container": "codeagent-vllm-qwen3.8-1",
+      "model": "Qwen3.8-27B-FP8",
+      "api_key": "local-token",
+      "enabled": false,
+      "_note": "node2 无 GPU 设备且 4 节点均无 Qwen3.8-27B-FP8 模型目录，暂不可用"
+    }
+  },
+  "paths": {
+    "host_share": "/home/w50061600/share",
+    "container_share": "/workspace/share",
+    "container_vllm_log": "/workspace/vllm_8b.log",
+    "vllm_log_names": ["vllm_8b.log"],
+    "container_mc_log": "/var/log/mooncake",
+    "container_ssd": "/mnt/ssd",
+    "prometheus_config": "/home/p50065573/prometheus.yml",
+    "grafana_export_script": "/home/p50065573/grafana_export_v6_Benchmark.py",
+    "analyze_script": "/home/p50065573/analysis_log/scripts/mooncake_batch_analyze.py",
+    "remote_staging": "/home/yin/ali_analysis"
+  },
+  "ports": {
+    "master_rpc": 50055,
+    "master_metadata": 18015,
+    "master_metrics": 19005,
+    "client": 8975,
+    "vllm": 8000,
+    "prometheus": 9090,
+    "grafana": 3000
+  },
+  "prometheus_targets": [
+    "141.61.84.245:8000",
+    "141.61.84.245:19005"
+  ],
+  "process_patterns": {
+    "vllm": "vllm serve",
+    "master": "mooncake_master",
+    "client": "mooncake_client"
+  },
+  "scenarios": {
+    "dram": {
+      "label": "场景二 DRAM",
+      "start_master": true,
+      "start_clients": true,
+      "master": {
+        "script": "run_master_dram.sh",
+        "redirect": true,
+        "spdiag": true,
+        "log": "dram_master.log"
+      },
+      "client": {
+        "script": "run_dram_client.sh",
+        "redirect": true,
+        "spdiag": true,
+        "log": "dram_client.log"
+      },
+      "vllm_8b": {
+        "script": "start_vllm_mooncake_ub_force.sh",
+        "redirect": false,
+        "spdiag": false,
+        "log": "vllm_8b.log"
+      },
+      "vllm_27b": {
+        "script": "start_vllm_qwen3.8_mooncake_ub.sh",
+        "redirect": false,
+        "spdiag": true,
+        "log": "vllm_27b.log"
+      }
+    },
+    "hbm": {
+      "label": "场景一 HBM",
+      "start_master": false,
+      "start_clients": false,
+      "vllm_8b": {
+        "script": "start_vllm_back.sh",
+        "redirect": false,
+        "spdiag": false,
+        "log": "vllm_8b_nocache.log"
+      },
+      "vllm_27b": {
+        "script": "start_vllm_qwem3.8.sh",
+        "redirect": false,
+        "spdiag": false,
+        "log": "vllm_27b.log"
+      }
+    },
+    "ssd": {
+      "label": "场景三 SSD",
+      "start_master": true,
+      "start_clients": true,
+      "master": {
+        "script": "run_master.sh",
+        "redirect": true,
+        "spdiag": true,
+        "log": "dram_master.log"
+      },
+      "client": {
+        "script": "run_ssd_client.sh",
+        "redirect": true,
+        "spdiag": true,
+        "log": "dram_client.log"
+      },
+      "vllm_8b": {
+        "script": "start_vllm_mooncake_ub.sh",
+        "redirect": false,
+        "spdiag": false,
+        "log": "vllm_8b.log"
+      },
+      "vllm_27b": {
+        "script": "start_vllm_qwen3.8_mooncake_ub.sh",
+        "redirect": false,
+        "spdiag": true,
+        "log": "vllm_27b.log"
+      }
+    }
+  },
+  "harbor": {
+    "node": "node2",
+    "dir": "/home/s30085340/codeagent",
+    "venv_activate": "/root/venvs/harbor/bin/activate",
+    "suites": {
+      "terminal": {
+        "script": "./run_terminal_batch.sh",
+        "count": 89,
+        "concurrency": 32
+      },
+      "swebench": {
+        "script": "./run_swebench_batch.sh",
+        "count": 128,
+        "concurrency": 128
+      }
+    },
+    "view_host": "141.61.84.247",
+    "env_container_pattern": "__env-main"
+  },
+  "collect": {
+    "containers": [
+      "vllm_8b",
+      "master"
+    ],
+    "client_containers": "client",
+    "grafana_export_output_name": "output",
+    "grafana_interval_ms_hint": 60000
+  }
+}

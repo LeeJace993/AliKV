@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""Ali 场景编排器（场景二 DRAM 为主）。
+
+类比 JD 场景：
+  - Services-Deployment 的 cluster.json / service.json / start 脚本 -> 本文件 configs/*.json + 远端既有脚本
+  - mp-yh benchmark.py 的 stage 编排与 outputs/<run>/ -> 本文件子命令与 outputs/<run_id>/
+
+只依赖标准库；本地 Windows Git bash 通过 ssh.exe 驱动远端 docker exec。
+所有 ssh 调用在 --dry-run 时只打印不执行。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import posixpath
+import shlex
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+OUTPUTS = ROOT / "outputs"
+
+DEFAULT_SSH_EXE = "C:/Program Files (x86)/Git/bin/ssh.exe"
+
+
+# ------------------------------------------------------------------ config ---
+def load_config(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def node_by_name(cfg: dict, name: str) -> dict:
+    for n in cfg["nodes"]:
+        if n["name"] == name:
+            return n
+    raise KeyError(f"node not found: {name}")
+
+
+def nodes_with_role(cfg: dict, role: str) -> list[dict]:
+    return [n for n in cfg["nodes"] if role in n.get("roles", [])]
+
+
+# --------------------------------------------------------------------- ssh ---
+def ssh_base(cfg: dict) -> list[str]:
+    s = cfg["ssh"]
+    exe = s.get("exe") or DEFAULT_SSH_EXE
+    if not os.path.exists(exe):
+        exe = "ssh"  # 交给 PATH（Git bash 下通常不可用，仅兜底）
+    return [
+        exe,
+        "-i", s["private_key"],
+        "-p", str(s.get("port", 22)),
+        *s.get("opts", []),
+        f"{s.get('user', 'root')}@",
+    ]
+
+
+def build_ssh_cmd(cfg: dict, node: dict, remote: str) -> list[str]:
+    base = ssh_base(cfg)
+    base[-1] = base[-1] + node["ip"]
+    return base + [remote]
+
+
+class Ctx:
+    def __init__(self, cfg: dict, scenario: str, dry_run: bool):
+        self.cfg = cfg
+        self.scenario = scenario
+        self.dry_run = dry_run
+        self.timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+
+    def remote(self, node: dict, remote_cmd: str, capture: bool = True) -> tuple[int, str, str]:
+        argv = build_ssh_cmd(self.cfg, node, remote_cmd)
+        shown = " ".join(shlex.quote(a) for a in argv)
+        if self.dry_run:
+            print(f"[dry-run][{node['name']}] {shown}")
+            return 0, "", ""
+        proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        out, err = proc.stdout, proc.stderr
+        if out.strip():
+            print(out.rstrip())
+        if err.strip() and proc.returncode != 0:
+            print(err.rstrip(), file=sys.stderr)
+        return proc.returncode, out, err
+
+
+# ------------------------------------------------------------- docker exec ---
+def container_of(cfg: dict, key: str) -> dict:
+    c = cfg["containers"][key]
+    if isinstance(c, dict) and "node" in c:
+        return c
+    raise KeyError(f"container spec {key} is not a single-node entry")
+
+
+def client_spec(cfg: dict) -> dict:
+    return cfg["containers"]["client"]
+
+
+def docker_cmd(cfg: dict, container: str, inner: str) -> str:
+    """拼出远端 shell 里的 docker exec 命令。"""
+    return f"docker exec {shlex.quote(container)} bash -lc {shlex.quote(inner)}"
+
+
+def scen(cfg: dict, ctx: Ctx) -> dict:
+    sc = cfg["scenarios"].get(ctx.scenario)
+    if not sc:
+        raise KeyError(f"unknown scenario: {ctx.scenario}")
+    return sc
+
+
+# ---------------------------------------------------------------- stages ----
+def stage_precheck(ctx: Ctx) -> int:
+    """0. 容器存在 + 无残留进程 + 共享脚本存在。"""
+    cfg = ctx.cfg
+    rc_all = 0
+    checks = []
+    for key in ("master", "vllm_8b"):
+        c = container_of(cfg, key)
+        checks.append((c["node"], c["container"]))
+    for n in cfg["containers"]["client"]["nodes"]:
+        checks.append((n, cfg["containers"]["client"]["container"]))
+
+    print("== precheck: containers ==")
+    for node_name, cname in checks:
+        node = node_by_name(cfg, node_name)
+        rc, out, _ = ctx.remote(node, f"docker ps --format '{{{{.Names}}}}' | grep -x {shlex.quote(cname)}")
+        if ctx.dry_run:
+            print(f"  {node_name:<6} {cname:<38} (dry-run, not checked)")
+            continue
+        ok = rc == 0 and cname in out
+        print(f"  {node_name:<6} {cname:<38} {'UP' if ok else 'MISSING/STOPPED'}")
+        if not ok:
+            rc_all = 1
+
+    print("== precheck: no residual processes ==")
+    pats = cfg["process_patterns"]
+    ports = cfg["ports"]
+    # 隔离他人进程：node1 有别人 mooncake_master --rpc_port=50060，node2 有 --rpc_port=50095
+    pat = "|".join([
+        pats["vllm"],
+        f"{pats['master']}.*--port={ports['master_rpc']}",
+        f"{pats['client']}.*--port={ports['client']}",
+    ])
+    for node in cfg["nodes"]:
+        # ps -eo args 在宿主机也看得到容器进程（host pid namespace）；排除 grep 自身
+        rc, out, _ = ctx.remote(
+            node, f"ps -eo args | grep -E {shlex.quote(pat)} | grep -vE 'grep|docker exec' || true"
+        )
+        if out.strip():
+            print(f"  [{node['name']}] residual:\n{out.rstrip()}")
+            rc_all = 1
+        else:
+            print(f"  [{node['name']}] clean")
+
+    print("== precheck: shared dir ==")
+    node = node_by_name(cfg, "node1")
+    host_share = cfg["paths"]["host_share"]
+    rc, out, _ = ctx.remote(node, f"ls {shlex.quote(host_share)} 2>/dev/null | head -5")
+    if not ctx.dry_run and rc != 0:
+        rc_all = 1
+    return rc_all
+
+
+def stage_monitor(ctx: Ctx, action: str) -> int:
+    """Prometheus / Grafana start|stop|status。"""
+    cfg = ctx.cfg
+    m = cfg["containers"]["monitor"]
+    node = node_by_name(cfg, m["node"])
+    rc_all = 0
+    for name in (m["prometheus"], m["grafana"]):
+        if action in ("up", "start"):
+            cmd = f"docker start {shlex.quote(name)}"
+        elif action in ("down", "stop"):
+            cmd = f"docker stop {shlex.quote(name)}"
+        else:
+            cmd = f"docker ps -a --format '{{{{.Names}}}} {{{{.Status}}}}' | grep {shlex.quote(name)}"
+        rc, out, err = ctx.remote(node, cmd)
+        if action in ("up", "start"):
+            if not ctx.dry_run and rc != 0:
+                print(f"  [WARN] {name}: {err.strip()}")
+                rc_all = 1
+            else:
+                print(f"  started {name}")
+        elif action == "status":
+            print(out.rstrip() or f"  {name}: not found")
+    return rc_all
+
+
+def stage_clean_logs(ctx: Ctx) -> int:
+    """2. 清理各容器 /var/log/mooncake/* 与 /mnt/ssd/*（仅 plog 与 ssd 数据）。"""
+    cfg = ctx.cfg
+    logdir = cfg["paths"]["container_mc_log"]
+    ssdd = cfg["paths"]["container_ssd"]
+    targets = []
+    targets.append((container_of(cfg, "master")["node"], container_of(cfg, "master")["container"]))
+    targets.append((container_of(cfg, "vllm_8b")["node"], container_of(cfg, "vllm_8b")["container"]))
+    for n in cfg["containers"]["client"]["nodes"]:
+        targets.append((n, cfg["containers"]["client"]["container"]))
+
+    rc_all = 0
+    for node_name, cname in targets:
+        node = node_by_name(cfg, node_name)
+        inner = f"rm -rf {logdir}/* {ssdd}/*"
+        rc, _, _ = ctx.remote(node, docker_cmd(cfg, cname, inner))
+        if not ctx.dry_run and rc != 0:
+            rc_all = 1
+        print(f"  cleaned {node_name}:{cname}")
+    return rc_all
+
+
+def _start_one(ctx: Ctx, node_name: str, container: str, spec: dict, log: str,
+               pre_kill: str | None = None) -> int:
+    cfg = ctx.cfg
+    node = node_by_name(cfg, node_name)
+    share = cfg["paths"]["container_share"]
+    logdir = cfg["paths"]["container_mc_log"]
+    if pre_kill:
+        # vllm 脚本在端口占用时会 read 交互（非交互 EOF 直接取消），先清掉旧进程
+        ctx.remote(node, docker_cmd(cfg, container, f"pkill -f {shlex.quote(pre_kill)} || true"))
+    if spec.get("redirect", True):
+        inner = f"cd {share} && bash {spec['script']} > {logdir}/{log} 2>&1 &"
+    else:
+        inner = f"cd {share} && bash {spec['script']} </dev/null"
+    print(f"== start {spec['script']} on {node_name}:{container} ==")
+    rc, out, err = ctx.remote(node, docker_cmd(cfg, container, inner))
+    if not ctx.dry_run and rc != 0:
+        print(f"  [ERROR] rc={rc} {err.strip()}")
+    if spec.get("spdiag", False):
+        rc2, _, _ = ctx.remote(node, docker_cmd(cfg, container, "spdiag start || true"))
+        print(f"  spdiag start on {node_name}:{container} rc={rc2}")
+    return rc
+
+
+def stage_start(ctx: Ctx, which: list[str]) -> int:
+    """3/4/5. 按 master -> client -> vllm 顺序启动。"""
+    cfg = ctx.cfg
+    sc = scen(cfg, ctx)
+    rc_all = 0
+    order = ["master", "client", "vllm"]
+    for item in order:
+        if item not in which:
+            continue
+        if item == "master":
+            if not sc.get("start_master", True):
+                print("== skip master (scenario) ==")
+                continue
+            c = container_of(cfg, "master")
+            rc_all |= _start_one(ctx, c["node"], c["container"], sc["master"], sc["master"]["log"])
+        elif item == "client":
+            if not sc.get("start_clients", True):
+                print("== skip clients (scenario) ==")
+                continue
+            cl = client_spec(cfg)
+            for n in cl["nodes"]:
+                rc_all |= _start_one(ctx, n, cl["container"], sc["client"], sc["client"]["log"])
+        elif item == "vllm":
+            for key in ("vllm_8b", "vllm_27b"):
+                if key not in sc:
+                    continue
+                if not cfg["containers"].get(key, {}).get("enabled", True):
+                    print(f"== skip {key} (enabled=false: 节点缺 GPU/模型) ==")
+                    continue
+                c = container_of(cfg, key)
+                spec = sc[key]
+                rc_all |= _start_one(ctx, c["node"], c["container"], spec, spec["log"],
+                                     pre_kill=cfg["process_patterns"]["vllm"])
+    return rc_all
+
+
+def stage_health(ctx: Ctx) -> int:
+    """6. 端口/target/模型接口校验。"""
+    cfg = ctx.cfg
+    ports = cfg["ports"]
+    rc_all = 0
+
+    # 远端 ss 监听检查（在 node1 / node2）
+    checks = [
+        ("node1", [ports["master_rpc"], ports["master_metadata"], ports["master_metrics"], ports["vllm"]]),
+        ("node1", [ports["prometheus"], ports["grafana"]]),
+        ("node2", [ports["client"], ports["vllm"]]),
+        ("node3", [ports["client"]]),
+        ("node4", [ports["client"]]),
+    ]
+    for node_name, ps in checks:
+        node = node_by_name(cfg, node_name)
+        pstr = "|".join(str(p) for p in ps)
+        rc, out, _ = ctx.remote(node, f"ss -ltn | grep -E ':({pstr})\\b' || true")
+        for p in ps:
+            hit = (f":{p}" in out)
+            print(f"  {'OK ' if hit else '-- '} {node_name}:{p}")
+            if not hit and not ctx.dry_run:
+                rc_all = 1
+
+    # Prometheus target 状态
+    node = node_by_name(cfg, "node1")
+    rc, out, _ = ctx.remote(
+        node,
+        f"curl -s http://127.0.0.1:{ports['prometheus']}/api/v1/targets | head -c 4000",
+    )
+    if not ctx.dry_run and rc == 0:
+        try:
+            data = json.loads(out)
+            for t in data.get("data", {}).get("activeTargets", []):
+                job = t.get("labels", {}).get("job", "?")
+                inst = t.get("labels", {}).get("instance", "?")
+                health = t.get("health", "?")
+                print(f"  prom target {job} {inst} -> {health}")
+                if health != "up":
+                    rc_all = 1
+        except Exception:
+            print("  [WARN] could not parse prometheus targets")
+
+    # vllm model endpoint
+    rc, out, _ = ctx.remote(
+        node,
+        f"curl -s -H 'Authorization: Bearer {cfg['containers']['vllm_8b']['api_key']}' "
+        f"http://127.0.0.1:{ports['vllm']}/v1/models | head -c 500",
+    )
+    if not ctx.dry_run:
+        print(f"  vllm /v1/models: {out.strip()[:200]}")
+        if '"id"' not in out:
+            rc_all = 1
+    return rc_all
+
+
+def stage_harbor(ctx: Ctx, suite: str = "terminal", count: int | None = None,
+                 concurrency: int | None = None) -> int:
+    """7. node2 上启动 Harbor 批量任务。"""
+    cfg = ctx.cfg
+    h = cfg["harbor"]
+    node = node_by_name(cfg, h["node"])
+    s = h["suites"][suite]
+    count = count if count is not None else s["count"]
+    concurrency = concurrency if concurrency is not None else s["concurrency"]
+    remote = (
+        f"cd {shlex.quote(h['dir'])} && source {shlex.quote(h['venv_activate'])} && "
+        f"bash {shlex.quote(s['script'])} {count} {concurrency}"
+    )
+    print(f"== harbor: {s['script']} {count} {concurrency} ==")
+    rc, out, err = ctx.remote(node, remote)
+    if rc == 0:
+        print(f"  view: harbor view jobs --host {h['view_host']}")
+    return rc
+
+
+def stage_collect(ctx: Ctx, tag: str, t_from: str | None, t_to: str | None,
+                  skip_grafana: bool = False) -> int:
+    """8. 采集：mooncake 日志 -> spdiag -> 分析 -> grafana 导出 -> 拉回本地。"""
+    cfg = ctx.cfg
+    rc_all = 0
+    outdir = OUTPUTS / tag
+    outdir.mkdir(parents=True, exist_ok=True)
+    node1 = node_by_name(cfg, "node1")
+    logdir = cfg["paths"]["container_mc_log"]
+    staging = cfg["paths"]["remote_staging"]
+
+    # 1) 远端统一暂存目录（/home/yin 下，可写；各节点各自暂存，最后按节点拉回）
+    ctx.remote(node1, f"mkdir -p {shlex.quote(staging)}")
+
+    # 2) docker cp 各容器日志
+    copy_specs = [
+        (container_of(cfg, "vllm_8b")["node"], container_of(cfg, "vllm_8b")["container"], "vllm"),
+        (container_of(cfg, "master")["node"], container_of(cfg, "master")["container"], "master"),
+    ]
+    for n in cfg["containers"]["client"]["nodes"]:
+        copy_specs.append((n, cfg["containers"]["client"]["container"], f"client-{n}"))
+
+    pulls = []  # (node, remote_subdir, local_name)
+    for node_name, cname, label in copy_specs:
+        node = node_by_name(cfg, node_name)
+        dst = f"{staging}/{tag}/{label}"
+        remote = (
+            f"mkdir -p {shlex.quote(dst)} && "
+            f"docker cp {shlex.quote(cname)}:{logdir}/. {shlex.quote(dst)}/ && "
+            f"ls {shlex.quote(dst)} | head -5"
+        )
+        rc, out, _ = ctx.remote(node, remote)
+        if not ctx.dry_run and rc != 0:
+            rc_all = 1
+        pulls.append((node, dst, label))
+        print(f"  copied {node_name}:{cname} -> {dst}")
+
+    # 2b) vLLM 自身日志不在 /var/log/mooncake（在容器工作目录 /workspace/vllm_8b.log）
+    vllm_log = cfg["paths"].get("container_vllm_log")
+    if vllm_log:
+        for key in ("vllm_8b", "vllm_27b"):
+            c = cfg["containers"].get(key, {})
+            if not c or not c.get("enabled", True):
+                continue
+            node = node_by_name(cfg, c["node"])
+            dst = f"{staging}/{tag}/{key}"
+            remote = (
+                f"mkdir -p {shlex.quote(dst)} && "
+                f"docker cp {shlex.quote(c['container'])}:{shlex.quote(vllm_log)} "
+                f"{shlex.quote(dst)}/ 2>/dev/null || true"
+            )
+            ctx.remote(node, remote)
+            pulls.append((node, dst, key))
+            print(f"  copied vllm log {c['node']}:{c['container']}:{vllm_log} -> {dst}")
+
+    # 3) spdiag show（各容器），落盘到各节点 staging/<tag>/spdiag/<label>.txt
+    spdiag_dir = f"{staging}/{tag}/spdiag"
+    by_node = {}
+    for node_name, cname, label in copy_specs:
+        by_node.setdefault(node_name, []).append((cname, label))
+    for node_name, items in by_node.items():
+        node = node_by_name(cfg, node_name)
+        ctx.remote(node, f"mkdir -p {shlex.quote(spdiag_dir)}")
+        for cname, label in items:
+            ctx.remote(
+                node,
+                f"{docker_cmd(cfg, cname, 'spdiag show || true')} "
+                f"> {shlex.quote(spdiag_dir)}/{label}.txt 2>&1 || true",
+            )
+        pulls.append((node, spdiag_dir, f"spdiag-{node_name}"))
+
+    # 4) 在 node1 运行分析
+    analyze = cfg["paths"]["analyze_script"]
+    inpath = f"{staging}/{tag}/vllm/"
+    out_remote = f"{staging}/{tag}/analyzed/"
+    rc, out, _ = ctx.remote(
+        node1,
+        f"ls {shlex.quote(analyze)} >/dev/null 2>&1 && "
+        f"python3 {shlex.quote(analyze)} -i {shlex.quote(inpath)} -o {shlex.quote(out_remote)} || true",
+    )
+    if not ctx.dry_run:
+        pulls.append((node1, out_remote, "analyzed"))
+
+    # 5) Grafana 导出
+    if not skip_grafana:
+        if not t_from or not t_to:
+            print("  [SKIP] grafana export: --from/--to not provided")
+        else:
+            exp = cfg["paths"]["grafana_export_script"]
+            g_out = f"{staging}/{tag}/output"
+            remote = (
+                f"rm -rf {shlex.quote(g_out)} && "
+                f"cd {shlex.quote(posixpath.dirname(exp))} && "
+                f"python3 {shlex.quote(exp)} -from {shlex.quote(t_from)} -to {shlex.quote(t_to)} "
+                f"-o {shlex.quote(g_out)}"
+            )
+            rc, _, _ = ctx.remote(node1, remote)
+            if not ctx.dry_run and rc != 0:
+                rc_all = 1
+            pulls.append((node1, g_out, "output"))
+
+    # 6) 拉回本地（scp 走同一 ssh key；每个节点各自拉回自己的子目录）
+    for node, remote_dir, local_name in pulls:
+        local_dir = outdir / local_name
+        local_dir.mkdir(parents=True, exist_ok=True)
+        if not ctx.dry_run:
+            scp_exe = cfg["ssh"].get("exe", DEFAULT_SSH_EXE).replace("ssh.exe", "scp.exe")
+            if not os.path.exists(scp_exe):
+                scp_exe = "scp"
+            src = f"{cfg['ssh'].get('user','root')}@{node['ip']}:{remote_dir}/"
+            argv = [scp_exe, "-i", cfg["ssh"]["private_key"], "-r",
+                    "-o", "StrictHostKeyChecking=no", src, str(local_dir)]
+            print(f"  scp: {' '.join(argv)}")
+            subprocess.run(argv, check=False)
+        else:
+            print(f"  [dry-run] scp -r {node['ip']}:{remote_dir}/ -> {local_dir}/")
+
+    return rc_all
+
+
+def stage_cleanup(ctx: Ctx) -> int:
+    """9. 停止进程 + 清日志/SSD + 删 harbor __env-main 容器。"""
+    cfg = ctx.cfg
+    rc_all = 0
+    pats = cfg["process_patterns"]
+
+    # kill processes in all containers
+    cmds = [
+        (container_of(cfg, "master")["node"], container_of(cfg, "master")["container"],
+         f"pkill -f {shlex.quote(pats['master'])} || true"),
+    ]
+    for key in ("vllm_8b", "vllm_27b"):
+        if key in cfg["containers"]:
+            c = container_of(cfg, key)
+            cmds.append((c["node"], c["container"], f"pkill -f {shlex.quote(pats['vllm'])} || true"))
+    cl = client_spec(cfg)
+    for n in cl["nodes"]:
+        cmds.append((n, cl["container"], f"pkill -f {shlex.quote(pats['client'])} || true"))
+
+    for node_name, cname, inner in cmds:
+        node = node_by_name(cfg, node_name)
+        ctx.remote(node, docker_cmd(cfg, cname, inner))
+        print(f"  killed in {node_name}:{cname}")
+
+    # clean logs / ssd
+    rc_all |= stage_clean_logs(ctx)
+
+    # harbor residual containers on node2
+    h = cfg["harbor"]
+    node = node_by_name(cfg, h["node"])
+    pat = h["env_container_pattern"]
+    remote = (
+        f"docker ps -a --format '{{{{.Names}}}}' | grep {shlex.quote(pat)} | "
+        f"xargs -r docker rm -f; "
+        f"docker ps -a --format '{{{{.Names}}}}' | grep -c {shlex.quote(pat)} || true"
+    )
+    rc, out, _ = ctx.remote(node, remote)
+    print(f"  harbor residual cleaned on {h['node']}")
+    return rc_all
+
+
+# ------------------------------------------------------------------ main ---
+def parse_stage_list(s: str) -> list[str]:
+    return [x.strip() for x in s.split(",") if x.strip()]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Ali 场景编排（默认场景二 DRAM）")
+    ap.add_argument("stage", choices=[
+        "precheck", "monitor", "clean-logs", "start", "health",
+        "harbor", "collect", "cleanup", "all",
+    ])
+    ap.add_argument("-c", "--config", default=str(ROOT / "configs" / "dram.json"))
+    ap.add_argument("--scenario", default="dram", choices=["dram", "hbm", "ssd"])
+    ap.add_argument("--dry-run", action="store_true")
+    # monitor
+    ap.add_argument("--action", default="up", choices=["up", "start", "down", "stop", "status"])
+    # start
+    ap.add_argument("--stack", default="master,client,vllm")
+    # harbor
+    ap.add_argument("--suite", default="terminal", choices=["terminal", "swebench"])
+    ap.add_argument("--count", type=int, default=None)
+    ap.add_argument("--concurrency", type=int, default=None)
+    # collect
+    ap.add_argument("--tag", default=None)
+    ap.add_argument("--from", dest="t_from", default=None)
+    ap.add_argument("--to", dest="t_to", default=None)
+    ap.add_argument("--skip-grafana", action="store_true")
+
+    args = ap.parse_args()
+    cfg = load_config(args.config)
+    ctx = Ctx(cfg, args.scenario, args.dry_run)
+
+    if args.stage == "precheck":
+        return stage_precheck(ctx)
+    if args.stage == "monitor":
+        return stage_monitor(ctx, args.action)
+    if args.stage == "clean-logs":
+        return stage_clean_logs(ctx)
+    if args.stage == "start":
+        return stage_start(ctx, parse_stage_list(args.stack))
+    if args.stage == "health":
+        return stage_health(ctx)
+    if args.stage == "harbor":
+        return stage_harbor(ctx, args.suite, args.count, args.concurrency)
+    if args.stage == "collect":
+        tag = args.tag or ctx.timestamp
+        return stage_collect(ctx, tag, args.t_from, args.t_to, args.skip_grafana)
+    if args.stage == "cleanup":
+        return stage_cleanup(ctx)
+    if args.stage == "all":
+        steps = [
+            lambda: stage_precheck(ctx),
+            lambda: stage_monitor(ctx, "up"),
+            lambda: stage_clean_logs(ctx),
+            lambda: stage_start(ctx, ["master", "client", "vllm"]),
+            lambda: stage_health(ctx),
+            lambda: stage_harbor(ctx, args.suite, args.count, args.concurrency),
+            lambda: stage_collect(ctx, args.tag or ctx.timestamp, args.t_from, args.t_to, args.skip_grafana),
+            lambda: stage_cleanup(ctx),
+        ]
+        rc = 0
+        for i, fn in enumerate(steps):
+            print(f"\n########## step {i + 1}/8 ##########")
+            rc |= fn()
+            if rc and not args.dry_run:
+                print("[STOP] stage failed; staying in place for inspection")
+                return rc
+        return rc
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
