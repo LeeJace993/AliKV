@@ -76,12 +76,12 @@
   <article class="card">
     <h2>管理机与远端节点</h2>
     <p>只在有免密权限的电脑上启动这个页面。点击「检查连接」会验证所选节点的 IP、Python 和 Docker 访问权限。远端按需运行任务，无需安装 WebUI 或常驻服务。</p>
-    <h3>当前 OpenSSH 目标</h3>
+    <h3>SSH 配置来源</h3>
+    <pre id="sshSource"></pre>
+    <h3>各节点登录参数</h3>
     <pre id="destinations"></pre>
-    <p>默认按 IP 使用本机的 OpenSSH 配置。如平时使用 node1、node3 等别名，关闭当前控制台后运行以下命令。</p>
-    <pre>python ali_bench.py webui --port 8310 --use-node-names</pre>
-    <p>若平时用 root 加 IP 登录，可使用下方命令。非 root 登录且已配置免密 sudo 时可添加 --sudo。</p>
-    <pre>python ali_bench.py webui --port 8310 --ssh-user root</pre>
+    <p>只显示管理机上的密钥路径。文件存在不代表远端已授权。请勿粘贴或上传私钥内容。</p>
+    <p>如需修改，请将仓库根目录的 settings.json 复制为 settings.local.json，修改 defaults 或指定节点的字段，保存后重启控制台。命令行参数优先。使用 --system-ssh 可跳过 JSON，--use-node-names 可按已有 OpenSSH 别名连接。</p>
     <h3>预检与回放</h3>
     <p>两节点只连接 node1、node3。四节点使用全部主机。远端需要 Python 3.10+、Docker、预置业务镜像和数据。Target 接管测试盘需要 root 权限。</p>
     <p>在「服务部署」预检后核对所有盘。压测会覆盖选中的盘。回放只在 node1 执行，原始结果保留在远端。Grafana 的 admin 密码在管理机数据目录下的 credentials.json 中，请妥善保管。</p>

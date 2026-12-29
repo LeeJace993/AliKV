@@ -1,8 +1,6 @@
 """Controller-side OpenSSH client. Only trusted local settings affect the command line."""
-import ipaddress
 import json
 import os
-import re
 import secrets
 import shlex
 import subprocess
@@ -10,6 +8,7 @@ import threading
 from pathlib import Path
 
 from alikv.cluster import ROOT, require
+from .ssh_config import connections
 
 
 def runtime_sources():
@@ -25,28 +24,29 @@ def runtime_sources():
 
 
 class Transport:
-    def __init__(self, cfg, folder, *, ssh="ssh", user=None, port=None, identity=None,
-                 aliases=False, sudo=False):
-        self.base, self.folder, self.sudo = cfg, folder, sudo
-        self.destinations = {}
-        if user:
-            require(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]*", user), "SSH 用户名无效")
-        for node, ip in cfg["nodes"].items():
-            require(re.fullmatch("node[1-4]", node), "节点名无效")
-            host = node if aliases else str(ipaddress.IPv4Address(ip))
-            self.destinations[node] = f"{user}@{host}" if user else host
-        self.argv = [ssh, "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                     "-o", "ConnectTimeout=10", "-o", "ClearAllForwardings=yes"]
-        if port is not None:
-            require(0 < port < 65536, "SSH 端口无效")
-            self.argv += ["-p", str(port)]
-        if identity:
-            require(identity.expanduser().is_file(), "本机 SSH 私钥不存在")
-            self.argv += ["-i", str(identity.expanduser().resolve()), "-o", "IdentitiesOnly=yes"]
+    def __init__(self, cfg, folder, *, ssh="ssh", settings=None, **options):
+        self.base, self.folder, self.ssh = cfg, folder, ssh
+        self.connections = connections(cfg["nodes"], settings, **options)
         bootstrap = Path(__file__).with_name("remote.py").read_text(encoding="utf8")
-        self.command = ("sudo -n -H " if sudo else "") + "python3 -I -X utf8 -c " + shlex.quote(bootstrap)
+        self.command = "python3 -I -X utf8 -c " + shlex.quote(bootstrap)
         self.sources = runtime_sources()
         self.lock = threading.Lock()
+
+    def describe(self):
+        return {node: dict(options, key_exists=Path(options["private_key"]).is_file()
+                           if options["private_key"] else None)
+                for node, options in self.connections.items()}
+
+    def argv(self, node):
+        conn = self.connections[node]
+        args = [self.ssh, "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                "-o", f"ConnectTimeout={conn['connect_timeout']}", "-o", "ClearAllForwardings=yes"]
+        if conn["port"] is not None:
+            args += ["-p", str(conn["port"])]
+        if conn["private_key"]:
+            args += ["-i", conn["private_key"], "-o", "IdentitiesOnly=yes"]
+        command = ("sudo -n -H " if conn["sudo"] else "") + self.command
+        return [*args, conn["destination"], command]
 
     def credentials(self):
         path = self.folder / "credentials.json"
@@ -58,6 +58,9 @@ class Transport:
         return json.loads(path.read_text(encoding="utf8"))
 
     def __call__(self, node, req):
+        conn = self.connections[node]
+        key = conn["private_key"]
+        require(not key or Path(key).is_file(), f"{node} 管理机找不到私钥 {key}，请检查连接设置")
         data = dict(node=node, ip=self.base["nodes"][node], request=req)
         if req["op"] == "submit":
             with self.lock:
@@ -66,14 +69,17 @@ class Transport:
                 env.pop("GF_SECURITY_ADMIN_PASSWORD")
             data.update(sources=self.sources, base=self.base, env=env)
         try:
-            p = subprocess.run([*self.argv, self.destinations[node], self.command],
-                               input=json.dumps(data).encode(), capture_output=True, timeout=35)
+            p = subprocess.run(self.argv(node),
+                               input=json.dumps(data).encode(), capture_output=True, timeout=conn["connect_timeout"] + 25)
         except subprocess.TimeoutExpired as exc:
             raise TimeoutError(f"{node} 连接超时，请检查免密登录和网络") from exc
         except FileNotFoundError as exc:
             raise ValueError("找不到 OpenSSH，请通过 --ssh 指定 ssh.exe") from exc
         if p.returncode:
             detail = p.stderr.decode("utf8", "replace").strip()[-1500:]
+            if p.returncode == 255 and "permission denied" in detail.lower():
+                raise OSError(f"{node} SSH 认证失败 (255)，目标 {conn['destination']}，"
+                              f"私钥 {key or '由 OpenSSH 选择'}。请核对账号、密钥及 ssh-agent。\n{detail}")
             raise OSError(f"{node} SSH 返回 {p.returncode}，{detail}")
         try:
             result = json.loads(p.stdout)

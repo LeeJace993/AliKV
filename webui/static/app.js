@@ -208,7 +208,9 @@ async function act(action) {
                 $("status-"+node).textContent=text
                 $("status-"+node).className=text==="在线"?"state good":"state"
             }
-            message("已检查当前场景的节点连接。")
+            const failed=Object.keys(data.connections).filter(n=>data.connections[n]!=="在线")
+            message(failed.length ? failed.join("、")+" 未就绪，请查看节点提示和「连接设置」。" :
+                "已检查当前场景的节点连接。",failed.length>0)
         } else if(action==="cancel") message(data.message)
         else {
             showState(data)
@@ -222,15 +224,21 @@ function fresh(sceneName, opts=null){
     draw({...structuredClone(opts || profiles[sceneName] || init.profiles[sceneName]),tag:stamp()})
     $("links").replaceChildren()
     results()
-    message("先检查连接，再执行预检。只访问当前场景的节点。")
+    const missing=Object.keys(init.topology[sceneName].roles).filter(n=>init.connections[n].key_exists===false)
+    if(missing.length) message(missing.join("、")+" 未找到本机 SSH 私钥，请在「连接设置」核对路径。",true)
+    else message("先检查连接，再执行预检。只访问当前场景的节点。")
     selectPage("deploy")
 }
 async function boot() {
     init=await (await fetch("/api/init")).json()
     $("port").textContent=location.port
-    $("destinations").textContent=Object.entries(init.destinations).map(([node,host])=>
-        node+"  →  "+host+"    ("+init.nodes[node]+")").join("\n")+
-        "\n执行权限    "+(init.sudo?"免密 sudo":"登录用户")
+    $("sshSource").textContent=init.settings
+    $("destinations").textContent=Object.entries(init.connections).map(([node,c])=>{
+        const key=c.private_key ? c.private_key+(c.key_exists?" （文件存在）":" （文件不存在）") : "由 OpenSSH 选择"
+        return [node+"  →  "+c.destination+"    端口 "+(c.port ?? "由 OpenSSH 选择"),
+            "私钥    "+key,
+            "超时    "+c.connect_timeout+" 秒    权限    "+(c.sudo?"免密 sudo":"登录用户")].join("\n")
+    }).join("\n\n")
     for(const b of all("[data-tab]")) b.onclick=()=>selectPage(b.dataset.tab)
     for(const b of all("[data-scene]")) b.onclick=()=>{if(scene!==b.dataset.scene)fresh(b.dataset.scene)}
     for(const b of all("[data-act]")) b.onclick=()=>act(b.dataset.act)

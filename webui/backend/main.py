@@ -8,6 +8,7 @@ from pathlib import Path
 from alikv.cluster import ROOT, require
 from .api import Handler
 from .controller import Controller
+from .ssh_config import default_settings
 from .transport import Transport
 from .profile import CONFIG, SCENES, defaults, describe, load_config, profile
 
@@ -28,7 +29,7 @@ class ConsoleHandler(Handler):
             name, mime = FILES[self.path]
             self.respond((STATIC / name).read_bytes(), mime=mime)
         elif self.path == "/api/init":
-            self.respond(self.server.initial)
+            self.respond(dict(self.server.initial, connections=self.server.transport.describe()))
         else:
             self.respond({}, 404)
 
@@ -54,9 +55,10 @@ class ConsoleHandler(Handler):
 def server(port, base, folder, *, ssh_port=None, **connection):
     send = Transport(base, folder, port=ssh_port, **connection)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), ConsoleHandler)
+    httpd.transport = send
     httpd.controller = Controller(base, folder / "runs", send)
     httpd.initial = dict(token=secrets.token_urlsafe(32), nodes=base["nodes"],
-                         destinations=send.destinations, sudo=send.sudo,
+                         settings=str(connection.get("settings") or "OpenSSH"),
                          profiles={s: defaults(base, s) for s in SCENES},
                          topology={s: describe(profile(base, defaults(base, s), folder)) for s in SCENES})
     return httpd
@@ -68,20 +70,27 @@ def main(argv=None):
     parser.add_argument("--port", default=int(os.getenv("PORT", "8310")), type=int)
     parser.add_argument("--open", action="store_true", help="在默认浏览器中打开控制台")
     parser.add_argument("--ssh", default="ssh", help="OpenSSH 可执行文件路径")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--ssh-config", type=Path, help="指定 Service-Deployment 格式的 SSH JSON")
+    source.add_argument("--system-ssh", action="store_true", help="跳过 SSH JSON，使用本机 OpenSSH 配置")
     parser.add_argument("--ssh-user", help="覆盖 OpenSSH 配置中的登录用户名")
     parser.add_argument("--ssh-port", type=int, help="覆盖 OpenSSH 配置中的端口")
     parser.add_argument("--identity", type=Path, help="可选的本机私钥路径")
     parser.add_argument("--use-node-names", action="store_true", help="连接 SSH 别名 node1 至 node4")
-    parser.add_argument("--sudo", action="store_true", help="远端通过 sudo -n 运行任务")
+    parser.add_argument("--sudo", action=argparse.BooleanOptionalAction, help="远端通过 sudo -n 运行任务")
     parser.add_argument("-c", "--config", type=Path, default=CONFIG)
     parser.add_argument("--data", type=Path, default=ROOT / "outputs/console")
     args = parser.parse_args(argv)
     try:
-        with server(args.port, load_config(args.config), args.data, ssh=args.ssh,
+        settings = args.ssh_config
+        if not settings and not (args.system_ssh or args.use_node_names):
+            settings = default_settings()
+        with server(args.port, load_config(args.config), args.data, ssh=args.ssh, settings=settings,
                     user=args.ssh_user, ssh_port=args.ssh_port, identity=args.identity,
                     aliases=args.use_node_names, sudo=args.sudo) as httpd:
             url = f"http://127.0.0.1:{httpd.server_port}/"
             print("AliKV", url, flush=True)
+            print("SSH 配置", httpd.initial["settings"], flush=True)
             if args.open:
                 import threading
                 import webbrowser

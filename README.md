@@ -8,7 +8,7 @@
 python ali_bench.py webui --port 8310 --open
 ```
 
-也可双击 `start-webui.cmd`。打开 [http://127.0.0.1:8310](http://127.0.0.1:8310/)。默认按 IP 连接，如果平时用 `node1`、`node3` 等别名，加 `--use-node-names`。若使用 root 加 IP 登录，加 `--ssh-user root`。详见 [WebUI 连接与操作](runbook/WebUI.md)。
+也可双击 `start-webui.cmd`。打开 [http://127.0.0.1:8310](http://127.0.0.1:8310/)。默认读取仓库根目录的 [settings.json](settings.json)，以 `root`、端口 `22` 和管理机的 `~/.ssh/urma_diag_key` 连接。可在「连接设置」核对每台机器的目标和私钥路径。详见 [WebUI 连接与操作](runbook/WebUI.md)。
 
 在「服务部署」选择场景，检查连接，预检后核对盘清单，再启动服务。随后在「SWE 回放」运行测试，在「日志与结果」查看汇总和监控。结束时采集并停止该轮。
 
@@ -87,4 +87,4 @@ render 的文件位于 `outputs/demo/render/`。实际 start 从同一份配置�
 
 ## 历史资料
 
-[HANDOFF.md](HANDOFF.md) 保存原始现场记录。[legacy/](legacy/) 保存原版设计、配置、手册和旧脚本文本，仅供追溯。WebUI 使用管理机的 OpenSSH 配置。旧流程中的全局清理和宽匹配杀进程命令均未沿用。
+[HANDOFF.md](HANDOFF.md) 保存原始现场记录。[legacy/](legacy/) 保存原版设计、配置、手册和旧脚本文本，仅供追溯。WebUI 从 SSH JSON 读取登录参数，再调用管理机的 OpenSSH。旧流程中的全局清理和宽匹配杀进程命令均未沿用。

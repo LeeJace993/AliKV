@@ -16,24 +16,23 @@ python ali_bench.py webui --port 8310 --open
 
 ## 2. 匹配现有免密方式
 
-控制台使用本机 OpenSSH 客户端和已有配置。默认向 [cluster.json](../Services-Deployment-ali/cluster.json) 的 IP 发起连接，登录用户、端口、密钥由 OpenSSH 选择。按平时的登录方式选择启动参数，所有参数都加在 `python ali_bench.py webui --port 8310` 后面。
+默认读取仓库根目录的 [settings.json](../settings.json)。格式与 JD 的 Service-Deployment v8 一致，支持 `defaults` 和逐节点覆盖。已配置四台测试机，默认账号 `root`，端口 22，私钥 `~/.ssh/urma_diag_key`，连接超时 10 秒，关闭 sudo。Windows 下 `~` 代表运行 WebUI 的用户主目录。
 
-| 现有连接方式 | 追加参数 |
+1. 在「连接设置」核对配置来源、登录目标、私钥路径、文件是否存在和权限。配置只写本机路径，私钥内容不用复制到项目中。只向远端发送部署需要的脚本和业务配置。
+2. 若要保留个人设置，在项目根目录用 `Copy-Item settings.json settings.local.json` 创建副本，编辑后重启 WebUI。该文件已被 Git 忽略，存在时整份替代默认文件。相对路径以 JSON 文件所在目录为准，Windows 绝对路径可以用 `D:/keys/urma_diag_key`。
+3. `nodes` 中每行的 `name` 和 `ip` 须与 [业务配置](../Services-Deployment-ali/cluster.json) 一致。可逐台覆盖 `username`、`port`、`private_key`、`connect_timeout`、`sudo`。命令行显式设置的参数优先于 JSON。WebUI 的 `--port` 与 SSH 端口独立。
+
+| 需求 | 启动命令追加参数 |
 |---|---|
-| IP 已有免密配置 | 无 |
-| 用户 root 加 IP | `--ssh-user root` |
-| 配置中有 node1、node2、node3、node4 等别名 | `--use-node-names` |
-| 使用其他端口或私钥 | `--ssh-port 2222 --identity "$HOME\.ssh\my_key"` |
-| 使用指定 OpenSSH 程序 | `--ssh "C:\Program Files\Git\usr\bin\ssh.exe"` |
-| 普通账号且有免密 sudo 权限 | `--sudo` |
+| 直接读取之前的 Service-Deployment SSH 文件 | `--ssh-config "D:/Ali/cluster.json"` |
+| 使用已有 OpenSSH 配置按 IP 登录，跳过 JSON | `--system-ssh` |
+| 按 node1、node2 等别名连接，跳过自动加载的 JSON | `--use-node-names` |
+| 覆盖用户名、端口或私钥 | `--ssh-user root --ssh-port 22 --identity "$HOME\.ssh\urma_diag_key"` |
+| 指定 OpenSSH 程序 | `--ssh "C:\Program Files\Git\usr\bin\ssh.exe"` |
+| 全部节点开启或关闭免密 sudo | `--sudo` 或 `--no-sudo` |
 
-例如使用 node1 至 node4 的主机别名时，运行下面这一条即可。
+如果返回 `Permission denied (publickey,...)`，说明服务器拒绝了登录认证。先核对页面上的账号与私钥路径。文件存在只表明找到了文件。还需要该账号授权对应公钥，如私钥有口令，需确保当前 OpenSSH 客户端能使用已解锁的 ssh-agent。控制台不弹密码框，严格校验主机指纹。登录提示中的 `Authorized users only` 是服务器公告。
 
-```powershell
-python ali_bench.py webui --port 8310 --use-node-names --open
-```
-
-- 在「连接设置」检查目标。别名对应的主机必须拥有配置中的业务 IP。各节点账号或密钥不同时，在管理机的 OpenSSH 配置中分别指定。不要把私钥放进仓库。控制台只允许非交互连接，严格核对已知主机密钥。首次连接前按现场流程核对并信任主机指纹。
 - 「检查连接」只访问当前场景的节点，校验 Linux Python 3.10+、业务 IP、Docker 命令及本机 socket 访问权限。Target 接管 NVMe 需要 root。可使用已有 root 账号或明确开启 `--sudo`，后者要求各参与节点均可执行非交互 `sudo -n`。同一轮次保持相同账号、权限和配置。
 - 请先核对[实跑条件](NoF.md#2-实跑条件)和 [cluster.json](../Services-Deployment-ali/cluster.json) 中的 IP、模型、镜像和宿主机路径。需要时用 `-c 路径` 指定配置副本。现场需预置镜像、驱动、模型、回放环境和专用测试盘。程序不拉镜像。监控链接需要浏览器能访问 node1 的 Grafana 和 Prometheus 端口。
 - 预检等任务会通过标准输入传输指定的运行脚本和配置。远端工作目录为 `/home/yin/alikv/<node>/`，须在独享、可信且可写的目录下运行。脚本按版本缓存。每个节点一次执行一个任务，任务结束后退出。不会开放远程 Docker API。部署后容器持续运行，需在网页主动停止。

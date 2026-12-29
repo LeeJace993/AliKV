@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import ali_bench
 from alikv.cluster import write
-from webui.backend import main, node
+from webui.backend import main, node, ssh_config
 from webui.backend.controller import Controller
 from webui.backend.transport import Transport
 from webui.backend.profile import SCENES, defaults, load_config, profile
@@ -48,10 +48,13 @@ class ConsoleTest(unittest.TestCase):
         self.fail("controller operation timed out")
 
     def test_cli_web_port_is_independent_of_ssh_port(self):
+        settings = self.directory / "settings.json"
+        settings.write_bytes((ssh_config.ROOT / "settings.json").read_bytes())
         for extra in ([], ["--ssh-port", "2222"]):
             argv = ["ali_bench.py", "webui", "--port", "8401", "--open",
                     "--data", str(self.directory), *extra]
             with self.subTest(extra=extra), patch.object(sys, "argv", argv), \
+                    patch.object(ssh_config, "ROOT", self.directory), \
                     patch.object(main, "ThreadingHTTPServer") as http, patch("webbrowser.open") as browser:
                 server = http.return_value
                 server.__enter__.return_value = server
@@ -63,11 +66,56 @@ class ConsoleTest(unittest.TestCase):
                 self.assertTrue(opened.wait(2))
                 browser.assert_called_once_with("http://127.0.0.1:8401/")
                 server.serve_forever.assert_called_once()
-                ssh = server.controller.send.argv
-                if extra:
-                    self.assertEqual(ssh[-2:], ["-p", "2222"])
-                else:
-                    self.assertNotIn("-p", ssh)
+                ssh = server.controller.send.argv("node1")
+                self.assertEqual(ssh[ssh.index("-p")+1], "2222" if extra else "22")
+                self.assertEqual(ssh[-2], "root@" + self.cfg["nodes"]["node1"])
+                self.assertEqual(Path(ssh[ssh.index("-i")+1]).name, "urma_diag_key")
+
+    def test_ssh_settings_per_node_and_cli_overrides(self):
+        path = self.directory / "settings.local.json"
+        key = self.directory / "key with spaces"
+        key.write_text("private contents")
+        opts = dict(defaults=dict(username="root", port=22, private_key=key.name,
+                                  connect_timeout=10, sudo=True),
+                    nodes=[dict(name="node3", ip=self.cfg["nodes"]["node3"], username="tester",
+                                port=2222, private_key="other-key", connect_timeout=45, sudo=False)])
+        path.write_text(json.dumps(opts), encoding="utf-8-sig")
+        with patch.object(ssh_config, "ROOT", self.directory):
+            self.assertEqual(ssh_config.default_settings(), path)
+        client = Transport(self.cfg, self.directory, settings=path)
+        node1, node3 = client.argv("node1"), client.argv("node3")
+        self.assertEqual(node1[-2], "root@141.61.84.245")
+        self.assertTrue(node1[-1].startswith("sudo -n -H "))
+        self.assertEqual(node1[node1.index("-i")+1], str(key.resolve()))
+        self.assertEqual(node3[-2], "tester@141.61.84.149")
+        self.assertFalse(node3[-1].startswith("sudo"))
+        self.assertIn("ConnectTimeout=45", node3)
+        self.assertEqual(node3[node3.index("-p")+1], "2222")
+        self.assertFalse(client.describe()["node3"]["key_exists"])
+        self.assertNotIn("private contents", json.dumps(client.describe()))
+        with patch("webui.backend.transport.subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "找不到私钥"):
+                client("node3", dict(op="ping"))
+            run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 255, b"", b"Permission denied (publickey)")
+            with self.assertRaisesRegex(OSError, "SSH 认证失败.*root@141"):
+                client("node1", dict(op="ping"))
+            self.assertNotIn("private_key", json.loads(run.call_args.kwargs["input"]))
+        override = Transport(self.cfg, self.directory, settings=path, user="admin", port=2200,
+                             identity=key, sudo=False)
+        self.assertEqual(override.argv("node3")[-2], "admin@141.61.84.149")
+        self.assertTrue(override.describe()["node3"]["key_exists"])
+        self.assertEqual(override.describe()["node3"]["port"], 2200)
+        self.assertFalse(override.describe()["node1"]["sudo"])
+
+    def test_ssh_settings_reject_inconsistent_targets(self):
+        path = self.directory / "settings.json"
+        node1 = dict(name="node1", ip=self.cfg["nodes"]["node1"])
+        for rows in [[node1, node1], [dict(node1, ip="127.0.0.1")], [dict(node1, port=0)],
+                     [dict(node1, sudo="false")], [dict(node1, connect_timeout=-2)]]:
+            write(path, dict(nodes=rows))
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                Transport(self.cfg, self.directory, settings=path)
 
     def test_defaults_and_aliases(self):
         for scene, mode, count in zip(SCENES, ("raw", "bond"), (7, 11)):

@@ -2,3 +2,4 @@ __pycache__/
 outputs/
 *.pyc
 credentials.json
+/settings.local.json
