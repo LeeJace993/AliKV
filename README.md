@@ -10,7 +10,7 @@ python ali_bench.py webui --port 8310 --open
 
 也可双击 `start-webui.cmd`。打开 [http://127.0.0.1:8310](http://127.0.0.1:8310/)。默认读取仓库根目录的 [settings.json](settings.json)，以 `root`、端口 `22` 和管理机的 `~/.ssh/urma_diag_key` 连接。可在「连接设置」核对每台机器的目标和私钥路径。详见 [WebUI 连接与操作](runbook/WebUI.md)。
 
-**首次跑两节点，请先看[现场状态与镜像准备](runbook/Images.md)。** 默认镜像名对应仓库提供的构建产物，需要先在 node1 准备 vLLM 和 runtime，再把 runtime 分发到 node3。2026-12-29 的现场报告显示，node1 的显存和 8000 端口仍被占用。
+**首次跑两节点，请先看[现场状态与镜像准备](runbook/Images.md)。** 默认镜像名对应仓库提供的构建产物。Windows 控制台的「部署参数 → 镜像」支持检查输入和在 node1 构建 vLLM、runtime。构建后需把 runtime 分发到 node3。2026-12-29 的现场报告显示，node1 的显存和 8000 端口仍被占用。
 
 在「服务部署」选择场景，检查连接并展开镜像列表，预检后核对盘清单，再启动服务。随后在「SWE 回放」运行测试，在「日志与结果」查看汇总和监控。结束时采集并停止该轮。
 

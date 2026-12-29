@@ -48,6 +48,11 @@
         <p>预填的是 images/prepare.py 的构建产物名称。先检查连接，查看各机实际镜像。基础镜像不能直接跑 NoF。</p>
         <div id="images" class="grid wide"></div>
         <div id="inventory"></div>
+        <div class="actions">
+          <button data-act="inspect_images">检查构建输入</button>
+          <button data-act="build_images">在 node1 构建镜像</button>
+        </div>
+        <p>检查只读取 node1 的基础镜像信息和 etcd 路径。构建会写入 Docker 缓存和两个新标签，无需 GPU。完成后需将 runtime 分发到所有 Target，再检查连接和预检。</p>
       </details>
       <details><summary>服务端口</summary><div id="ports" class="grid"></div></details>
       <details><summary>SPDK 和 Mooncake 参数</summary><div id="tuning" class="grid wide"></div></details>

@@ -7,10 +7,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from alikv.cluster import require, write
-from .profile import ACTIONS, NAME, describe, load_config, profile
+from .profile import ACTIONS, IMAGE_ACTIONS, NAME, describe, load_config, profile
 
 
 def groups(c, action):
+    if action in IMAGE_ACTIONS:
+        return [[c.server]]
     if action == "run":
         return [[c.driver]]
     if action == "stop":
@@ -84,9 +86,13 @@ class Controller:
             same = old.get("config_id") == c.labels["config_id"]
             if locked:
                 require(same, "本轮配置已锁定，请载入历史记录或换一个新轮次")
-                require(action not in ("start", "precheck"), "此轮已尝试启动，请查看状态或使用新轮次")
+                require(action not in ("start", "precheck", *IMAGE_ACTIONS), "此轮已尝试启动，请查看状态或使用新轮次")
             tickets = old.get("tickets", {}) if same else {}
-            if action == "precheck":
+            if action == "build_images":
+                require(confirmation == c.tag, "请确认在 node1 构建镜像")
+                require(all(c.nof[k] == self.base["nof"][k] for k in ("vllm_image", "runtime_image")),
+                        "构建只使用仓库配置的输出标签，请恢复默认镜像名")
+            if action in ("precheck", *IMAGE_ACTIONS):
                 tickets = {}
             elif action == "start":
                 require(old.get("checked") and set(tickets) == set(nodes), "请先用相同配置完成所有节点预检")
@@ -102,7 +108,7 @@ class Controller:
             self.current = dict(options=copy.deepcopy(options), action=action, request_id=secrets.token_hex(16),
                                 message="执行中", locked=locked, stopped=old.get("stopped", False),
                                 checked=False, tickets=tickets, results=old.get("results", {}),
-                                selections=old.get("selections", {}) if action != "precheck" else {},
+                                selections=old.get("selections", {}) if action not in ("precheck", *IMAGE_ACTIONS) else {},
                                 nodes={n: dict(status="等待", log="") for g in groups(c, action) for n in g},
                                 **describe(c))
             return self.start_thread(c, action)

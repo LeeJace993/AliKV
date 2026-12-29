@@ -8,7 +8,8 @@ from alikv.cluster import Cluster, ROOT, require
 
 SCENES = ("nof-2node", "nof-vsegment-4node")
 CONFIG = ROOT / "Services-Deployment-ali/cluster.json"
-ACTIONS = ("precheck", "start", "status", "health", "collect", "stop", "run", "logs")
+IMAGE_ACTIONS = ("inspect_images", "build_images")
+ACTIONS = (*IMAGE_ACTIONS, "precheck", "start", "status", "health", "collect", "stop", "run", "logs")
 PORTS = ("rpc", "metrics", "cvm", "etcd", "peer", "target", "vllm", "prometheus", "grafana")
 TUNING = {
     "target_env": ("NOF_REACTOR_COUNT", "NOF_IOBUF_LARGE_BUFSIZE", "NOF_IOBUF_LARGE_COUNT",

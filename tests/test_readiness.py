@@ -1,5 +1,8 @@
 """Ali site regression cases. All Docker, PCI, GPU and network access is simulated."""
 import json
+import importlib.util
+import os
+from types import SimpleNamespace
 import subprocess
 import tempfile
 import unittest
@@ -39,6 +42,49 @@ class ReadinessTest(unittest.TestCase):
                 self.assertIn(problem, str(caught.exception))
             self.assertNotIn("50055", str(caught.exception))
             self.assertFalse(d.image_receipt.exists())
+
+    @unittest.skipUnless(os.name == "posix", "hugetlbfs is Linux-only")
+    def test_mount_verification(self):
+        spec = importlib.util.spec_from_file_location("hugepages", nof.SCRIPTS / "hugepages.py")
+        hp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hp)
+        paths = ["/mnt/hugepages", "/dev/hugepages"]
+        for opts in ("rw", "rw,pagesize=2M", "rw,pagesize=2048K"):
+            info = f"101 1 0:35 / /mnt/hugepages rw - hugetlbfs none {opts}\n"
+            with patch.object(Path, "read_text", return_value=info), \
+                    patch.object(os, "statvfs", return_value=SimpleNamespace(f_bsize=2097152, f_flag=0)):
+                self.assertEqual(hp.choose(paths, hp.mounts()), paths[0])
+        with patch.object(os, "statvfs", return_value=SimpleNamespace(f_bsize=2097152, f_flag=0)):
+            self.assertEqual(hp.choose(paths, {paths[1]: ["hugetlbfs"]}), paths[1])
+            self.assertEqual(hp.choose(paths, {paths[1]: ["hugetlbfs"] * 2}), paths[1])
+            with self.assertRaisesRegex(ValueError, "tmpfs"):
+                hp.choose(paths, {paths[1]: ["hugetlbfs", "tmpfs"]})
+            with self.assertRaisesRegex(ValueError, "无独立挂载"):
+                hp.choose(paths, {})
+            with self.assertRaisesRegex(ValueError, "tmpfs"):
+                hp.choose(paths, {paths[0]: ["tmpfs"]})
+        for size, flag in ((1024**3, 0), (4096, 0), (2097152, os.ST_RDONLY)):
+            with patch.object(os, "statvfs", return_value=SimpleNamespace(f_bsize=size, f_flag=flag)), \
+                    self.assertRaises(ValueError):
+                hp.choose(paths, {paths[0]: ["hugetlbfs"]})
+
+    def test_pinned_mount_and_capacity(self):
+        probe = subprocess.CompletedProcess([], 0, stdout="/dev/hugepages\n", stderr="")
+        d = deploy.Deployment(self.c, "node3")
+        with patch("alikv.nof.subprocess.run", return_value=probe), patch.object(Path, "read_text", return_value="8183"):
+            d.hugepages = nof.check_pages(self.c, d.node)
+        d.images = {"target": "sha256:test"}
+        self.assertIn("type=bind,src=/dev/hugepages,dst=/dev/hugepages", d.command("target"))
+        self.assertEqual(self.c.nof["hugepages"], "/mnt/hugepages")
+        write(d.image_receipt, d.image_snapshot())
+        d.hugepages = "/mnt/hugepages"
+        with patch.object(d, "precheck"), patch.object(d, "launch") as launch:
+            with self.assertRaisesRegex(ValueError, "大页挂载"):
+                d.start()
+            launch.assert_not_called()
+        with patch("alikv.nof.subprocess.run", return_value=probe), patch.object(Path, "read_text", return_value="2047"):
+            with self.assertRaisesRegex(ValueError, "空闲"):
+                nof.check_pages(self.c, d.node)
 
     def test_reported_memory(self):
         self.assertEqual(nof.target_hugepages_gib(self.c), 4)
@@ -82,7 +128,7 @@ echo "$URMA_DEVICE"
             write(d.image_receipt, d.image_snapshot())
             d.images["master"] = "changed"
             with patch.object(d, "precheck"), patch.object(d, "launch") as launch:
-                with self.assertRaisesRegex(ValueError, "镜像或配置变化"):
+                with self.assertRaisesRegex(ValueError, "镜像、大页挂载或配置变化"):
                     d.start()
                 launch.assert_not_called()
 

@@ -72,11 +72,7 @@ fi'''
 
 new_pages = '''HP_2M_DIR=/sys/kernel/mm/hugepages/hugepages-2048kB
 [ -r "$HP_2M_DIR/nr_hugepages" ] || abort "找不到 2 MiB hugepage 池: $HP_2M_DIR"
-HP_MOUNT_OPTS=$(awk '$2 == "/dev/hugepages" && $3 == "hugetlbfs" {print $4; exit}' /proc/mounts)
-case ",$HP_MOUNT_OPTS," in
-    *,pagesize=2M,*) info "/dev/hugepages 已按 2 MiB 挂载" ;;
-    *) abort "容器内 /dev/hugepages 不是 pagesize=2M hugetlbfs（options=$HP_MOUNT_OPTS）；调整宿主机后需重建 Pod" ;;
-esac
+python3 -B /opt/alikv/hugepages.py /dev/hugepages || abort "需要 2 MiB hugetlbfs"
 TOTAL_HP=$(cat "$HP_2M_DIR/nr_hugepages")
 [ "$TOTAL_HP" -ge "$HUGE_PAGES" ] || abort "2 MiB hugepages=$TOTAL_HP < $HUGE_PAGES；先在宿主机预留大页"
 HP_FREE=$(cat "$HP_2M_DIR/free_hugepages")
@@ -91,8 +87,16 @@ if script.count(old_pages) == 1 and script.count(old_args) == 1:
 elif ('HP_2M_DIR=/sys/kernel/mm/hugepages/hugepages-2048kB' in script
       and 'TGT_ARGS=(-m "$COREMASK" --huge-dir "$HUGE_DIR" -r "$RPC_SOCKET")' in script
       and 'NOF_HUGEPAGES_MODE' in script):
-    patched = script
-    mode = "source image already fixed"
+    # Replace just the known option-string check, preserving all pool guards.
+    mount_check = (r'(?m)^HP_MOUNT_OPTS=\$\(awk [^\n]*hugetlbfs[^\n]* /proc/mounts\)\n'
+                   r'case ",\$HP_MOUNT_OPTS," in\n'
+                   r'    \*,pagesize=2M,\*\) info [^\n]*;;\n'
+                   r'    \*\) abort [^\n]*;;\nesac$')
+    patched, count = re.subn(mount_check,
+        'python3 -B /opt/alikv/hugepages.py "$HUGE_DIR" || abort "需要 2 MiB hugetlbfs"', script)
+    if count != 1:
+        raise SystemExit("takeover patch refused: unknown hugetlbfs verification")
+    mode = "source image with mount verification"
 else:
     raise SystemExit("takeover patch refused: source matches neither the known legacy image nor the fixed 2 MiB implementation")
 if '/proc/sys/vm/nr_hugepages' in patched:

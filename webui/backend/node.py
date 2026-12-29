@@ -11,7 +11,7 @@ from tempfile import TemporaryFile
 
 from alikv.cluster import ROOT, require, write
 from alikv.deploy import Deployment, docker
-from .profile import ACTIONS, load_config, profile
+from .profile import ACTIONS, IMAGE_ACTIONS, load_config, profile
 
 
 class Worker:
@@ -51,6 +51,8 @@ class Worker:
         c = profile(self.base, opts, self.output)
         require(c.labels["config_id"] == req["config_id"], "配置版本不同，请检查各节点的 cluster.json")
         require(c.roles(self.node), "本机不参与该场景")
+        if action in IMAGE_ACTIONS:
+            require(self.node == c.server, "只能在 vLLM 节点准备镜像")
         if action == "logs":
             return dict(done=True, ok=True, log=self.logs(c))
         if self.job:
@@ -58,7 +60,7 @@ class Worker:
         path = c.run / "agent" / self.node
         path.mkdir(parents=True, exist_ok=True)
         receipt = path / "checked.json"
-        if action == "precheck":
+        if action in ("precheck", *IMAGE_ACTIONS):
             write(receipt, {})
         if action == "start":
             checked = load_config(receipt)
@@ -85,6 +87,10 @@ class Worker:
         cmd = [sys.executable, "-u", "-X", "utf8", str(ROOT / "ali_bench.py"), action,
                "-c", str(config), "--scenario", c.scenario, "--node", self.node,
                "--tag", c.tag, "--output", str(self.output)]
+        if action in IMAGE_ACTIONS:
+            cmd = [sys.executable, "-u", "-X", "utf8", str(ROOT / "images/prepare.py")]
+            if action == "build_images":
+                cmd.append("--build")
         if action == "run":
             require(not (c.run / "benchmark" / opts["batch"]).exists(), "此批次已有输出，请换一个批次名")
             cmd += ["--batch", opts["batch"], "--count", str(opts["count"]),

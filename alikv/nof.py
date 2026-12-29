@@ -116,7 +116,7 @@ def command(c, node, role, args, selected_bdfs=None):
     if role == "etcd":
         return args + ["-v", f"{folder}/data:/data", "--entrypoint", "etcd", image, *etcd(c)[1:]]
     args.extend(["--privileged", "--ulimit", "memlock=-1:-1", "-v", "/dev:/dev",
-                 "-v", f"{cfg['hugepages']}:/dev/hugepages", "-v", f"{SCRIPTS}:{MOUNT}:ro",
+                 "--mount", f"type=bind,src={cfg['hugepages']},dst=/dev/hugepages", "-v", f"{SCRIPTS}:{MOUNT}:ro",
                  "-v", f"{folder}/mooncake:/var/log/mooncake"])
     env = dict(MC_RPC_PROTOCOL="tcp", MC_YLT_URMA_ENABLE="0", urma_dev=mode["urma_dev"], URMA_DEVICE=cfg["devices"][node], POD_IP=c.nodes[node],
                MC_LOG_ENABLE="on", MC_LOG_DIR="/var/log/mooncake", MC_TCP_BIND_ADDRESS=c.nodes[node],
@@ -263,15 +263,22 @@ def check_urma(c, node):
 
 
 def check_pages(c, node):
-    mount = str(Path(c.nof["hugepages"]).resolve())
-    require(any(fields[1:3] == [mount, "hugetlbfs"] and "pagesize=2M" in fields[3].split(",")
-                for fields in map(str.split, Path("/proc/mounts").read_text().splitlines())),
-            f"{mount} 需要 pagesize=2M 的 hugetlbfs")
+    configured = c.nof["hugepages"]
+    candidates = [configured]
+    if configured == "/mnt/hugepages":
+        candidates.append("/dev/hugepages")
+    probe = subprocess.run([sys.executable, "-B", str(SCRIPTS / "hugepages.py"), *candidates],
+                           text=True, capture_output=True, timeout=10)
+    require(probe.returncode == 0, probe.stderr.strip())
+    mount = probe.stdout.strip()
+    require(mount.startswith("/") and "," not in mount, "无效的 hugetlbfs 目录")
+    print(f"hugetlbfs 2 MiB，宿主机 {mount} → 容器 /dev/hugepages")
     if node in c.stores:
         needed = target_hugepages_gib(c)
         free = int(Path("/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages").read_text())
         print(f"单 Target 需要 {needed} GiB，当前全机空闲 {free} × 2 MiB")
         require(free >= needed * 512, "空闲 2 MiB 大页不足")
+    return mount
 
 
 def check_vfio():

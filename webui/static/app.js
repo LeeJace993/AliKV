@@ -4,7 +4,7 @@ const all = s => [...document.querySelectorAll(s)]
 const stamp = () => "ali-" + new Date().toISOString().replace(/[-:T]/g,"").slice(2,14)
 const captions = {deploy:"管理 NoF 部署、盘数和服务状态",bench:"通过 node1 的本地 vLLM 回放轨迹",
     logs:"查看本轮日志、监控入口与回放汇总",setup:"确认本机免密登录方式与远端权限"}
-const words = {precheck:"预检", start:"启动服务", status:"实例状态", health:"健康检查", logs:"容器日志",
+const words = {inspect_images:"检查构建输入",build_images:"构建镜像",precheck:"预检", start:"启动服务", status:"实例状态", health:"健康检查", logs:"容器日志",
     stop:"停止服务", collect:"采集", run:"回放", cancel:"取消回放",ping:"检查连接"}
 const images = {runtime_image:"Mooncake / SPDK", vllm_image:"vLLM / NoF"}
 const layout = {disks_per_target:"SSD_COUNT / 每台", member_count:"每卷成员数",initial_count:"预建卷 / 分区",
@@ -150,8 +150,8 @@ function update() {
     for(const btn of all("[data-act]")) {
         const a=btn.dataset.act
         btn.disabled=a==="cancel"?!(state?.busy && state.action==="run"):
-            busy || (a==="precheck" && locked) || (a==="start" && (!state?.checked||locked)) ||
-            (!["precheck","start","ping"].includes(a) && !hasService)
+            busy || (["precheck","inspect_images","build_images"].includes(a) && locked) || (a==="start" && (!state?.checked||locked)) ||
+            (!["precheck","start","ping","inspect_images","build_images"].includes(a) && !hasService)
     }
     $("selection").hidden=!state || !Object.keys(state.selections).length
     $("tasks").hidden=!state || tab==="setup"
@@ -227,6 +227,14 @@ function download(name,obj) {
 async function act(action) {
     const options=state?.locked && !["run","ping"].includes(action) ? state.options : read()
     let confirmation=""
+    if(action==="build_images") {
+        const tags=init.profiles[scene]
+        if(!confirm("在 node1 写入 Docker 构建缓存及以下镜像，已有同名标签时会停止。\n"+
+            tags.runtime_image+"\n"+tags.vllm_image+"\n不会启动业务服务或接管磁盘，也不会自动分发。继续？")) return
+        confirmation=options.tag
+        inventory={}
+        showImages()
+    }
     if(["start","stop"].includes(action)) {
         const warning=action==="start"?"即将接管预检选中的测试盘。压测会覆盖数据。":"将依次停止本轮服务并恢复本轮接管的盘。"
         if(!confirm(warning+"\n轮次 "+options.tag+"\n"+$("diskSummary").textContent+"\n确认继续？")) return

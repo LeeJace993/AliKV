@@ -151,6 +151,43 @@ class ConsoleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_step("start")
 
+    def test_image_tasks_target_only_node1(self):
+        self.assertTrue(self.run_step("precheck")["checked"])
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "确认"):
+            self.ctrl.dispatch("build_images", self.opts)
+        with self.assertRaisesRegex(ValueError, "输出标签"):
+            self.ctrl.dispatch("build_images", dict(self.opts, vllm_image="other:v1"), self.opts["tag"])
+        self.run_step("inspect_images")
+        self.assertFalse(self.run_step("build_images")["checked"])
+        self.assertEqual(self.calls, [("node1", "inspect_images"), ("node1", "build_images")])
+        with self.assertRaisesRegex(ValueError, "预检"):
+            self.run_step("start")
+
+    def test_image_task_payload_and_command(self):
+        client = Transport(self.cfg, self.directory)
+        c = profile(self.cfg, self.opts, self.directory)
+        for action in ("inspect_images", "build_images"):
+            req = dict(op="submit", action=action, options=self.opts, request_id="test", config_id=c.labels["config_id"])
+            with patch("webui.backend.transport.subprocess.run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, b'{"done":false}', b"")
+                with self.assertRaises(ValueError):
+                    client("node3", req)
+                run.assert_not_called()
+                client("node1", req)
+                data = json.loads(run.call_args.kwargs["input"])
+                self.assertFalse(data["env"])
+                for path in ("images/prepare.py", "images/Dockerfile", "Services-Deployment-ali/cluster.json",
+                             "Services-Deployment-ali/nof/hugepages.py"):
+                    self.assertIn(path, data["sources"])
+            w = node.Worker(self.cfg, "node1", {}, self.directory)
+            with patch("webui.backend.node.subprocess.Popen") as proc:
+                proc.return_value.poll.return_value = 0
+                self.assertTrue(w.call(req)["ok"])
+                args = proc.call_args.args[0]
+                self.assertIn("prepare.py", str(args))
+                self.assertEqual("--build" in args, action == "build_images")
+
     def test_mismatch_prevents_cluster_start(self):
         def different_sources(node, req):
             result = self.send(node, req)

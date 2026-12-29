@@ -39,7 +39,7 @@ python3 ali_bench.py ui --scenario nof-2node
 - 仅在手动使用 CLI 时才需要把项目与同一份 JSON 放到所有参与节点。WebUI 自动下发所需文件。各节点需本地 Docker、可用 host 网络、时钟同步、独立输出目录。仅在隔离的可信测试网使用。Master、etcd 和监控端口在测试网可达，etcd 为单实例，无 TLS 和认证。
 - `nof.runtime_image` 和 `nof.vllm_image` 对应 [AliKV 构建产物](Images.md)，请核对已分发镜像。工具不拉取镜像。运行时需有 etcd、`/home/Mooncake/outputs/bin/{mooncake_master,nof_register}`、`/home/mooncake/spdk/{bin/nvmf_tgt,scripts/rpc.py,python,target_nvme_takeover.sh}`、urma_admin、Python、flock、lsblk 等。SPDK 需支持独立 iobuf、自定义 NQN、逐盘 ReadCache 和跳过全局 VFIO 恢复。
 - vLLM 镜像须有匹配团队版本的 Mooncake Python 包、动态库、MooncakeStoreConnector 和 `kvcache_trace.force_tokens`。核对构建项 USE_NOF、USE_NOF_URMA、STORE_USE_ETCD 和 UB 支持。若测 GPU Direct，另核实 USE_NOF_GPU_DIRECT 和真实数据路径。仅设置 kvtest 的整池注册环境变量无法证明 vLLM 调用了注册 API。
-- 使用有权限的专用测试机。target 需本机 root 和特权容器，预先准备 VFIO、nvme 驱动及 JD takeover 需要的 no-IOMMU 环境。此模式缺少 DMA 隔离，脚本不修改内核开关、不重挂 sysfs。每台需 `nof.hugepages` 指向已挂载的 pagesize=2M hugetlbfs。默认 target 单独至少留 4 GiB 空闲大页，另为 Master 和 vLLM 留余量。target 预留 8 个逻辑 CPU 的亲和范围，6 个 reactor。其他容器仍可能占用同一 CPU。
+- 使用有权限的专用测试机。target 需本机 root 和特权容器，预先准备 VFIO、nvme 驱动及 JD takeover 需要的 no-IOMMU 环境。此模式缺少 DMA 隔离，脚本不修改内核开关、不重挂 sysfs。默认检查 /mnt/hugepages 和 /dev/hugepages，以可写 hugetlbfs 的实际 2 MiB 页大小为准。自定义 `nof.hugepages` 时只检查该路径。默认 target 单独至少留 4 GiB 空闲大页，另为 Master 和 vLLM 留余量。target 预留 8 个逻辑 CPU 的亲和范围，6 个 reactor。其他容器仍可能占用同一 CPU。
 - node1 需 NVIDIA 容器运行时、GPU、`/usr/local/cuda-12.9`、`/home/w50061600/share/Qwen3-8B` 及 `/home/y00909761/KVCacheBenchmark` 下的 .venv/bin/kvcache-replay 和数据。路径可改。设备填 auto 时，从 ACTIVE 且有 EID 的对应类型设备中选择排序第一项。多网卡建议逐节点指定。
 - node3 使用 17779/17780、17701/17702/17703。target 的 URMA 服务号 4420 不按 TCP 探测。node1 使用 8000、19090、13000。启动前先核实这些资源没有其他实例占用。
 

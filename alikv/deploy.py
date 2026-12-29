@@ -19,7 +19,7 @@ def docker(*args, log=None):
     p = subprocess.run([*DOCKER, *args], text=True, stdout=log or subprocess.PIPE,
                        stderr=subprocess.STDOUT if log else subprocess.PIPE, timeout=120)
     if p.returncode:
-        detail = str(log.name) if log else p.stderr
+        detail = str(log.name) if log else p.stderr.strip()
         raise RuntimeError(f"docker {args[0]} 失败 {detail}")
     return (p.stdout or "").strip()
 
@@ -40,6 +40,7 @@ class Deployment:
         self.ids = {}
         self.images = {}
         self.sources = set()
+        self.hugepages = None
         self.image_receipt = c.run / "precheck" / (node + "-images.json")
         self.selected_bdfs = None
         self.selection = c.run / "precheck" / (node + ".json")
@@ -50,6 +51,8 @@ class Deployment:
             # Use the immutable image ID from precheck even if another job retags it.
             c = copy.copy(c)
             c.images = {**c.images, role: self.images[role]}
+            if self.hugepages:
+                c.nof = {**c.nof, "hugepages": self.hugepages}
         return services.command(c, self.node, role, self.selected_bdfs)
 
     def plan(self):
@@ -80,7 +83,7 @@ class Deployment:
             check("/".join(roles) + " " + ref, self.check_image, ref, roles)
         if c.nof:
             check("URMA", nof.check_urma, c, self.node)
-            check("大页", nof.check_pages, c, self.node)
+            self.hugepages = check("大页", nof.check_pages, c, self.node)
             if self.node in c.stores and c.nof["bdev"] == "nvme":
                 check("VFIO", nof.check_vfio)
                 self.selected_bdfs = check("NVMe", nof.select_disks, c, self.node)
@@ -129,7 +132,8 @@ class Deployment:
             try:
                 image, arch, kind, source = docker("image", "inspect", "--format", fmt, ref).split("|")
             except RuntimeError as exc:
-                raise ValueError(f"{exc}。请在 node1 核对 images/prepare.py 构建结果及本机分发状态") from exc
+                next_step = "检查构建输入并在 node1 构建镜像" if self.node == self.c.server else "从 node1 分发已构建的 runtime 到本机"
+                raise ValueError(f"{exc}。请{next_step}") from exc
             require(arch == "arm64", f"需要 arm64，实际 {arch}")
             require(not kind or kind == expected, f"镜像用途不符，应为 {expected}")
             if ref.startswith(("alikv-nof-runtime:", "alikv-vllm-nof:", "codeagent-", "mooncake-runtime-")):
@@ -143,7 +147,7 @@ class Deployment:
         print("/".join(roles), ref, image)
 
     def image_snapshot(self):
-        return dict(labels=self.c.labels, images=self.images, sources=sorted(self.sources))
+        return dict(labels=self.c.labels, images=self.images, sources=sorted(self.sources), hugepages=self.hugepages)
 
     def load(self):
         local_ip(self.c.nodes[self.node])
@@ -195,7 +199,7 @@ class Deployment:
         c = self.c
         if c.nof and self.image_receipt.exists():
             require(json.loads(self.image_receipt.read_text()) == self.image_snapshot(),
-                    "预检后镜像或配置变化，请重新预检")
+                    "预检后镜像、大页挂载或配置变化，请重新预检")
         if self.selected_bdfs and self.selection.exists():
             checked = json.loads(self.selection.read_text())
             require(checked == {"labels": c.labels, "bdfs": self.selected_bdfs},

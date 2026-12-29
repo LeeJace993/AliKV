@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 from alikv.cluster import ROOT, require
+from .profile import IMAGE_ACTIONS
 from .ssh_config import connections
 
 
@@ -17,7 +18,7 @@ def runtime_sources():
     paths.extend(f"alikv/{module}.py" for module in
                  ("__init__", "bench", "cluster", "deploy", "monitor", "nof", "replay", "services"))
     paths.extend("Services-Deployment-ali/nof/" + script for script in (
-        "disks.py", "entry.sh", "nof_aux_affinity.py", "nof_cpu_isolation.py", "nof_iobuf_profile.py",
+        "disks.py", "hugepages.py", "entry.sh", "nof_aux_affinity.py", "nof_cpu_isolation.py", "nof_iobuf_profile.py",
         "nof_nvme_cleanup.py", "patch_takeover.sh", "target.sh", "urma.sh"))
     # read_text normalizes CRLF from Git for Windows, including the mounted shell scripts.
     return {name: (ROOT / name).read_text(encoding="utf8") for name in paths}
@@ -63,11 +64,20 @@ class Transport:
         require(not key or Path(key).is_file(), f"{node} 管理机找不到私钥 {key}，请检查连接设置")
         data = dict(node=node, ip=self.base["nodes"][node], request=req)
         if req["op"] == "submit":
-            with self.lock:
-                env = self.credentials()
-            if node != self.base["server"]:
-                env.pop("GF_SECURITY_ADMIN_PASSWORD")
-            data.update(sources=self.sources, base=self.base, env=env)
+            sources = self.sources
+            if req.get("action") in IMAGE_ACTIONS:
+                require(node == self.base["server"], "镜像准备只在 node1 执行")
+                sources = dict(sources)
+                for name in ("Dockerfile", "prepare.py", "check-runtime.sh", "check-vllm.sh", "payload.sh"):
+                    sources["images/" + name] = (ROOT / "images" / name).read_text(encoding="utf8")
+                sources["Services-Deployment-ali/cluster.json"] = json.dumps({"nof": self.base["nof"]})
+                env = {}
+            else:
+                with self.lock:
+                    env = self.credentials()
+                if node != self.base["server"]:
+                    env.pop("GF_SECURITY_ADMIN_PASSWORD")
+            data.update(sources=sources, base=self.base, env=env)
         try:
             p = subprocess.run(self.argv(node),
                                input=json.dumps(data).encode(), capture_output=True, timeout=conn["connect_timeout"] + 25)

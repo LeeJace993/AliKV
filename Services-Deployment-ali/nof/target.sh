@@ -118,6 +118,8 @@ require_readcache_support() {
 }
 require_readcache_support || exit 1
 export NOF_HUGEPAGES_MODE=verify
+export NOF_TARGET_HUGE_DIR=/dev/hugepages
+python3 -B "$SCRIPTS_DIR/hugepages.py" "$NOF_TARGET_HUGE_DIR" || exit 1
 
 export LD_LIBRARY_PATH="${BIN%/bin}/lib:/usr/lib64:/usr/lib64/urma:${LD_LIBRARY_PATH:-}"
 source "$SCRIPTS_DIR/urma.sh"
