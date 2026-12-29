@@ -10,7 +10,7 @@ const images = {runtime_image:"Mooncake / SPDK", vllm_image:"vLLM / NoF"}
 const layout = {disks_per_target:"SSD_COUNT / 每台", member_count:"每卷成员数",initial_count:"预建卷 / 分区",
     stripe_bytes:"Stripe (B)",extent_bytes:"Extent (B)",read_cache_mib:"ReadCache (MiB)"}
 const replay = {batch:"批次名", count:"任务数", concurrency:"并发档位，用空格分隔"}
-let init, scene, state, pending=false, tab="deploy", polling, profiles={}
+let inventory={}, init, scene, state, pending=false, tab="deploy", polling, profiles={}
 const el = (tag, text, cls) => {
     const item = document.createElement(tag)
     if (text !== undefined) item.textContent=text
@@ -51,6 +51,38 @@ function selectPage(name) {
     $("context").hidden=name==="setup"
     $("tasks").hidden=!state || name==="setup"
 }
+function showImages() {
+    const view=$("inventory"), roles=init.topology[scene].roles
+    view.replaceChildren()
+    for (const [field,kind] of [["runtime_image","runtime"],["vllm_image","vllm"]]) {
+        const nodes=Object.keys(roles).filter(n=>roles[n].includes(kind==="runtime"?"target":"vllm"))
+        const refs=inventory[nodes[0]]||{}
+        const choices=el("datalist")
+        choices.id=field+"-choices"
+        for(const ref of Object.keys(refs)) {
+            if(nodes.every(n=>inventory[n]?.[ref]?.role===kind && inventory[n][ref].id===refs[ref].id)) {
+                const option=el("option")
+                option.value=ref
+                choices.append(option)
+            }
+        }
+        $(field).setAttribute("list", choices.id)
+        view.append(choices)
+        for(const n of nodes) {
+            const found=inventory[n]?.[$(field).value.trim()]
+            const status=!inventory[n]?"未检查":!found?"本机缺少，需构建或分发":
+                found.id.slice(0,12)+(found.role===kind?" · 用途匹配":" · 未验证 NoF 用途")
+            view.append(el("p",n+" · "+images[field]+" · "+status))
+        }
+    }
+    for(const n of Object.keys(roles)) if(inventory[n]) {
+        const details=el("details")
+        details.append(el("summary",n+" 相关镜像列表"))
+        details.append(el("pre",Object.entries(inventory[n]).map(([ref,item])=>
+            ref+"  "+item.id.slice(0,12)+"  "+item.role).join("\n")||"没有匹配的镜像"))
+        view.append(details)
+    }
+}
 function draw(opts) {
     scene=opts.scenario
     const vseg=scene==="nof-vsegment-4node"
@@ -74,6 +106,7 @@ function draw(opts) {
     }
     for(const [k,label] of Object.entries(layout)) if(k in opts) field($("disk"),k,label,opts[k],"number")
     for(const [k,label] of Object.entries(images)) field($("images"),k,label,opts[k])
+    showImages()
     for(const group of ["ports","tuning"]) for(const [k,v] of Object.entries(opts[group]))
         field($(group),group+"-"+k,k,v,"number")
     for(const [k,label] of Object.entries(replay)) field($("replay"),k,label,
@@ -154,7 +187,7 @@ function showState(data, restore=false) {
     if(state) {
         if(restore) draw(state.options)
         const failed=Object.values(state.nodes).some(r=>r.status==="失败")
-        message(words[state.action]+" · "+state.message, failed)
+        message(words[state.action]+" · "+state.message, failed || (state.action==="precheck" && !state.busy && !state.checked))
         $("taskName").textContent=words[state.action]+" · "+state.options.tag
         $("taskStatus").textContent=state.message
         $("taskLogs").replaceChildren()
@@ -204,6 +237,8 @@ async function act(action) {
         message("正在"+words[action]+"…")
         const data=await api(action,{options,confirmation})
         if(action==="ping"){
+            inventory=data.inventory||{}
+            showImages()
             for(const [node,text] of Object.entries(data.connections)){
                 $("status-"+node).textContent=text
                 $("status-"+node).className=text==="在线"?"state good":"state"
@@ -258,6 +293,7 @@ async function boot() {
             $("links").replaceChildren()
             results()
         }
+        if(e.target.closest("#images")) showImages()
         profiles[scene]=read()
         update()
     })

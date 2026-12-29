@@ -10,7 +10,10 @@ export_urma_device() {
         echo "[ERROR] urma_admin command not found" >&2
         return 1
     }
-    devices="$(urma_admin show --all)" || return 1
+    devices="$(urma_admin show --all 2>/dev/null)" || devices=""
+    if ! awk -v pattern="$pattern" 'NF == 6 && $2 ~ pattern && $4 ~ /^eid[0-9]+$/ && $5 ~ /:/ && $6 == "ACTIVE" {found=1} END {exit !found}' <<< "$devices"; then
+        devices+=$'\n'"$(urma_admin show --brief)" || return 1
+    fi
     # Only accept devices that are both ACTIVE and carry a valid EID.
     # Full row (6 fields):  0  bonding_dev_1  UB  eid0 4245:...:0f00:0000  ACTIVE
     # Empty-EID row (4 fields):  1  bonding_dev_5  UB  ACTIVE
@@ -28,7 +31,7 @@ export_urma_device() {
             'NF == 4 && $1 ~ /^[0-9]+$/ && $2 ~ pattern && $4 == "ACTIVE"' <<< "$devices" | wc -l)
         down_count=$(awk -v pattern="$pattern" \
             '$1 ~ /^[0-9]+$/ && $2 ~ pattern && $NF == "DOWN"' <<< "$devices" | wc -l)
-        echo "[ERROR] urma_admin show --all returned ${raw_count} ${urma_dev:-bond} device(s) \
+        echo "[ERROR] urma_admin returned ${raw_count} ${urma_dev:-bond} device(s) \
 (${down_count} DOWN, ${active_no_eid} ACTIVE without EID); none selectable" >&2
         return 1
     fi
@@ -42,7 +45,7 @@ export_urma_device() {
     eid_index="$(awk -v device="$selected" '$1 == device {print $2; exit}' <<< "$candidates")"
     export URMA_DEVICE="$selected" MC_EID_INDEX="$eid_index"
     export MC_YLT_URMA_DEVICE="$selected" MC_YLT_URMA_EID_INDEX="$eid_index"
-    echo "[INFO] urma_dev=${urma_dev:-bond}, URMA_DEVICE=$URMA_DEVICE, EID_INDEX=$MC_EID_INDEX (urma_admin show --all)" >&2
+    echo "[INFO] urma_dev=${urma_dev:-bond}, URMA_DEVICE=$URMA_DEVICE, EID_INDEX=$MC_EID_INDEX (urma_admin)" >&2
 }
 
 # NoF transport settings share the selected device. Keep this in the original

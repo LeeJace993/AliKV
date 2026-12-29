@@ -44,7 +44,11 @@
     <fieldset id="config">
       <div class="grid" id="disk"></div>
       <p id="hint"></p>
-      <details open><summary>镜像</summary><div id="images" class="grid wide"></div></details>
+      <details open><summary>镜像</summary>
+        <p>预填的是 images/prepare.py 的构建产物名称。先检查连接，查看各机实际镜像。基础镜像不能直接跑 NoF。</p>
+        <div id="images" class="grid wide"></div>
+        <div id="inventory"></div>
+      </details>
       <details><summary>服务端口</summary><div id="ports" class="grid"></div></details>
       <details><summary>SPDK 和 Mooncake 参数</summary><div id="tuning" class="grid wide"></div></details>
       <details id="pinBox"><summary>指定测试盘 BDF（可选）</summary>

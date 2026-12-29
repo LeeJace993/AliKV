@@ -247,24 +247,51 @@ def select_disks(c, node):
     return disks
 
 
-def precheck(c, node):
+def target_hugepages_gib(c):
+    profile = c.nof["target_env"]
+    pool = int(profile["NOF_IOBUF_LARGE_COUNT"]) * int(profile["NOF_IOBUF_LARGE_BUFSIZE"])
+    return max(2, math.ceil((pool + 16384 * 8192) / 2**30) + 1)
+
+
+def check_urma(c, node):
+    env = dict(os.environ, urma_dev=c.mode["urma_dev"], URMA_DEVICE=c.nof["devices"][node])
+    result = subprocess.run(["bash", "-ec", 'source "$1" && export_urma_device', "check", str(SCRIPTS / "urma.sh")],
+                            env=env, text=True, capture_output=True, timeout=15)
+    require(result.returncode == 0, f"缺少可用的 {env['urma_dev']} ACTIVE EID，不能只看 sysfs 设备名。"
+            + result.stderr.strip())
+    print(result.stderr.strip())
+
+
+def check_pages(c, node):
     mount = str(Path(c.nof["hugepages"]).resolve())
     require(any(fields[1:3] == [mount, "hugetlbfs"] and "pagesize=2M" in fields[3].split(",")
                 for fields in map(str.split, Path("/proc/mounts").read_text().splitlines())),
             f"{mount} 需要 pagesize=2M 的 hugetlbfs")
     if node in c.stores:
-        profile = c.nof["target_env"]
-        pool = int(profile["NOF_IOBUF_LARGE_COUNT"]) * int(profile["NOF_IOBUF_LARGE_BUFSIZE"])
-        needed = max(2, math.ceil((pool + 16384 * 8192) / 2**30) + 1)
+        needed = target_hugepages_gib(c)
         free = int(Path("/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages").read_text())
-        require(free >= needed * 512, f"target 至少需要 {needed} GiB 空闲 2 MiB 大页")
-    if node in c.stores and c.nof["bdev"] == "nvme":
-        require(os.geteuid() == 0, "接管和恢复专用测试盘需要本机 root")
-        flags = [Path("/sys/module") / driver / "parameters/enable_unsafe_noiommu_mode"
-                 for driver in ("vfio", "vfio_iommu_type1")]
-        require(Path("/sys/bus/pci/drivers/vfio-pci").is_dir() and
-                any(f.exists() and f.read_text().strip() in ("Y", "y", "1") for f in flags), "VFIO 环境与 JD takeover 要求不符，拒绝修改主机配置")
-        return select_disks(c, node)
+        print(f"单 Target 需要 {needed} GiB，当前全机空闲 {free} × 2 MiB")
+        require(free >= needed * 512, "空闲 2 MiB 大页不足")
+
+
+def check_vfio():
+    require(os.geteuid() == 0, "接管和恢复专用测试盘需要本机 root")
+    flags = [Path("/sys/module") / driver / "parameters/enable_unsafe_noiommu_mode"
+             for driver in ("vfio", "vfio_iommu_type1")]
+    require(Path("/sys/bus/pci/drivers/vfio-pci").is_dir() and
+            any(f.exists() and f.read_text().strip() in ("Y", "y", "1") for f in flags),
+            "VFIO 环境与 JD takeover 要求不符，拒绝修改主机配置")
+
+
+def check_gpu():
+    result = subprocess.run(["nvidia-smi", "--id=0", "--query-gpu=memory.total,memory.free",
+                             "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=15)
+    require(result.returncode == 0, "无法查询 GPU 0 可用显存 " + result.stderr.strip())
+    total, free = map(int, result.stdout.strip().split(","))
+    from .services import GPU_UTILIZATION
+    needed = math.ceil(total * GPU_UTILIZATION)
+    print(f"GPU 0 可用 {free}/{total} MiB，vLLM 目标 {needed} MiB")
+    require(free >= needed, "GPU 显存不足，请协调独占测试窗口，改端口无法释放显存")
 
 
 def release(c, node, selected_bdfs):

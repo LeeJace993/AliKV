@@ -37,7 +37,7 @@ python3 ali_bench.py ui --scenario nof-2node
 ## 2. 实跑条件
 
 - 仅在手动使用 CLI 时才需要把项目与同一份 JSON 放到所有参与节点。WebUI 自动下发所需文件。各节点需本地 Docker、可用 host 网络、时钟同步、独立输出目录。仅在隔离的可信测试网使用。Master、etcd 和监控端口在测试网可达，etcd 为单实例，无 TLS 和认证。
-- `nof.runtime_image` 是 JD 历史标签，`nof.vllm_image` 是待替换的本地标签。按实际已分发镜像填写。工具不拉取镜像。运行时需有 etcd、`/home/Mooncake/outputs/bin/{mooncake_master,nof_register}`、`/home/mooncake/spdk/{bin/nvmf_tgt,scripts/rpc.py,python,target_nvme_takeover.sh}`、urma_admin、Python、flock、lsblk 等。SPDK 需支持独立 iobuf、自定义 NQN、逐盘 ReadCache 和跳过全局 VFIO 恢复。
+- `nof.runtime_image` 和 `nof.vllm_image` 对应 [AliKV 构建产物](Images.md)，请核对已分发镜像。工具不拉取镜像。运行时需有 etcd、`/home/Mooncake/outputs/bin/{mooncake_master,nof_register}`、`/home/mooncake/spdk/{bin/nvmf_tgt,scripts/rpc.py,python,target_nvme_takeover.sh}`、urma_admin、Python、flock、lsblk 等。SPDK 需支持独立 iobuf、自定义 NQN、逐盘 ReadCache 和跳过全局 VFIO 恢复。
 - vLLM 镜像须有匹配团队版本的 Mooncake Python 包、动态库、MooncakeStoreConnector 和 `kvcache_trace.force_tokens`。核对构建项 USE_NOF、USE_NOF_URMA、STORE_USE_ETCD 和 UB 支持。若测 GPU Direct，另核实 USE_NOF_GPU_DIRECT 和真实数据路径。仅设置 kvtest 的整池注册环境变量无法证明 vLLM 调用了注册 API。
 - 使用有权限的专用测试机。target 需本机 root 和特权容器，预先准备 VFIO、nvme 驱动及 JD takeover 需要的 no-IOMMU 环境。此模式缺少 DMA 隔离，脚本不修改内核开关、不重挂 sysfs。每台需 `nof.hugepages` 指向已挂载的 pagesize=2M hugetlbfs。默认 target 单独至少留 4 GiB 空闲大页，另为 Master 和 vLLM 留余量。target 预留 8 个逻辑 CPU 的亲和范围，6 个 reactor。其他容器仍可能占用同一 CPU。
 - node1 需 NVIDIA 容器运行时、GPU、`/usr/local/cuda-12.9`、`/home/w50061600/share/Qwen3-8B` 及 `/home/y00909761/KVCacheBenchmark` 下的 .venv/bin/kvcache-replay 和数据。路径可改。设备填 auto 时，从 ACTIVE 且有 EID 的对应类型设备中选择排序第一项。多网卡建议逐节点指定。
@@ -65,7 +65,7 @@ export VLLM_API_KEY GF_SECURITY_ADMIN_PASSWORD
 
 先在各机执行 precheck，核对输出的盘名、BDF 和容量。自动筛选无法识别无文件系统的原始业务数据，请确认候选盘均可覆盖。预检会把选中的 BDF 写到 `outputs/<tag>/precheck/<node>.json`。同轮 start 会重新核对，候选盘变化时拒绝启动。直接 start 或 all 会在启动时自行预检。容器持锁复查选中的盘，stop 只使用本轮 instances.json 和归属记录恢复。
 
-全部通过后，在各机相近时间启动 start。不要等第一台 start 退出才启动下一台。启动超时默认 900 秒。precheck 检查镜像是否存在，镜像内二进制和设备兼容性仍需在启动时验证。
+全部通过后，在各机相近时间启动 start。不要等第一台 start 退出才启动下一台。启动超时默认 900 秒。precheck 检查镜像、用途标签、显存、端口、主机 URMA EID、大页和盘清单，按节点汇总问题。启动时复查镜像 ID 和盘清单，镜像内动态库、容器设备和实际数据路径仍需现场验证。
 
 ```bash
 python3 ali_bench.py precheck "${args[@]}"

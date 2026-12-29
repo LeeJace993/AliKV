@@ -1,6 +1,7 @@
 """Node-local lifecycle. No remote Docker contexts or shell invocation."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -8,8 +9,8 @@ import socket
 import subprocess
 from pathlib import Path
 
-from . import monitor, nof, services
-from .cluster import GIB, http, local_ip, require, tcp, token, wait, write
+from . import monitor, nof, replay, services
+from .cluster import GIB, ROOT, http, local_ip, require, tcp, token, wait, write
 
 DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
 
@@ -38,11 +39,21 @@ class Deployment:
         self.state = self.path / "instances.json"
         self.ids = {}
         self.images = {}
+        self.sources = set()
+        self.image_receipt = c.run / "precheck" / (node + "-images.json")
         self.selected_bdfs = None
         self.selection = c.run / "precheck" / (node + ".json")
 
+    def command(self, role):
+        c = self.c
+        if c.nof and role in self.images:
+            # Use the immutable image ID from precheck even if another job retags it.
+            c = copy.copy(c)
+            c.images = {**c.images, role: self.images[role]}
+        return services.command(c, self.node, role, self.selected_bdfs)
+
     def plan(self):
-        return {role: DOCKER + services.command(self.c, self.node, role, self.selected_bdfs) for role in self.roles}
+        return {role: DOCKER + self.command(role) for role in self.roles}
 
     def precheck(self):
         c, cfg = self.c, self.c.cfg
@@ -51,26 +62,45 @@ class Deployment:
         local_ip(c.nodes[self.node])
         require(not self.path.exists(), f"{self.path} 已存在，请使用新 tag")
         names = docker("ps", "-a", "--format", "{{.Names}}").splitlines()
+        errors = []
+
+        def check(label, function, *args):
+            try:
+                return function(*args)
+            except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                if not c.nof:
+                    raise
+                errors.append(f"{label} · {e}")
+
+        by_image = {}
         for role in self.roles:
-            require(services.name(role) not in names, f"{role} 容器已存在，先检查原实例")
-            image = docker("image", "inspect", "--format", "{{.Id}}", c.images[role])
-            self.images[role] = image
-            print(role, image)
+            check(role, require, services.name(role) not in names, "容器已存在，先检查原实例")
+            by_image.setdefault(c.images[role], []).append(role)
+        for ref, roles in by_image.items():
+            check("/".join(roles) + " " + ref, self.check_image, ref, roles)
         if c.nof:
-            self.selected_bdfs = nof.precheck(c, self.node)
+            check("URMA", nof.check_urma, c, self.node)
+            check("大页", nof.check_pages, c, self.node)
+            if self.node in c.stores and c.nof["bdev"] == "nvme":
+                check("VFIO", nof.check_vfio)
+                self.selected_bdfs = check("NVMe", nof.select_disks, c, self.node)
         dirs = [cfg["share"], cfg["cuda"], "/mnt/hugepages"]
         if c.nof:
             dirs = dirs[:2] if "vllm" in self.roles else []
         for d in dirs:
-            require(Path(d).is_dir(), f"缺少目录 {d}")
+            check("目录", require, Path(d).is_dir(), f"缺少目录 {d}")
         if c.clients:
             require(os.path.ismount("/mnt/hugepages"), "hugepages 未挂载")
         ports = []
         if "vllm" in self.roles:
-            token()
-            password()
-            require(Path("/dev/nvidia0").exists(), "缺少 GPU 设备")
-            require((Path(cfg["share"]) / cfg["model"] / "config.json").is_file(), "模型未就绪")
+            check("vLLM", token)
+            check("Grafana", password)
+            check("GPU", require, Path("/dev/nvidia0").exists(), "缺少 GPU 设备")
+            if c.nof:
+                check("显存", nof.check_gpu)
+                case = json.loads((ROOT / "mp-yh_ali/configs/replay.json").read_text())
+                check("SWE 回放", replay.precheck, c, case)
+            check("模型", require, (Path(cfg["share"]) / cfg["model"] / "config.json").is_file(), "模型未就绪")
             ports = ["vllm", "prometheus", "grafana"]
         if "master" in self.roles:
             ports += ["rpc", "metrics"] + (["etcd", "peer", "cvm"] if c.nof else ["metadata"])
@@ -78,16 +108,42 @@ class Deployment:
             ports.append("client")
         for key in ports:
             with socket.socket() as sock:
-                try:
-                    sock.bind(("0.0.0.0", c.ports[key]))
-                except OSError as e:
-                    raise OSError(f"{key} 端口 {c.ports[key]} 不可用 {e}") from e
+                check(f"{key} 端口 {c.ports[key]}", sock.bind, ("0.0.0.0", c.ports[key]))
+        if errors:
+            raise ValueError(f"{self.node} 预检发现 {len(errors)} 项问题\n- " + "\n- ".join(errors))
         if c.mode["offload"]:
             root = Path(cfg["ssd"])
             require(root.is_mount() and root.stat().st_dev != Path("/").stat().st_dev,
                     "SSD 必须为独立挂载，禁止写系统盘")
             require(shutil.disk_usage(root).free >= cfg["min_ssd_free_gib"] * GIB, "SSD 可用空间不足")
             require(not (root / ("alikv-" + c.tag)).exists(), "SSD 目录已存在")
+
+    def check_image(self, ref, roles):
+        role = roles[0]
+        if not self.c.nof or role in ("grafana", "prometheus"):
+            image = docker("image", "inspect", "--format", "{{.Id}}", ref)
+        else:
+            expected = "vllm" if role == "vllm" else "runtime"
+            fmt = ('{{.Id}}|{{.Architecture}}|{{with .Config.Labels}}{{index . "org.alikv.nof.role"}}{{end}}'
+                   '|{{with .Config.Labels}}{{index . "org.alikv.nof.source"}}{{end}}')
+            try:
+                image, arch, kind, source = docker("image", "inspect", "--format", fmt, ref).split("|")
+            except RuntimeError as exc:
+                raise ValueError(f"{exc}。请在 node1 核对 images/prepare.py 构建结果及本机分发状态") from exc
+            require(arch == "arm64", f"需要 arm64，实际 {arch}")
+            require(not kind or kind == expected, f"镜像用途不符，应为 {expected}")
+            if ref.startswith(("alikv-nof-runtime:", "alikv-vllm-nof:", "codeagent-", "mooncake-runtime-")):
+                require(kind == expected and source, "基础镜像不能直接部署，请先用 images/prepare.py 构建")
+            if source:
+                self.sources.add(source)
+                require(len(self.sources) == 1, "vLLM 与 runtime 的 NoF 来源不同")
+            else:
+                print("自定义镜像缺少来源标签，需人工确认 NoF 能力", ref)
+        self.images.update(dict.fromkeys(roles, image))
+        print("/".join(roles), ref, image)
+
+    def image_snapshot(self):
+        return dict(labels=self.c.labels, images=self.images, sources=sorted(self.sources))
 
     def load(self):
         local_ip(self.c.nodes[self.node])
@@ -123,7 +179,7 @@ class Deployment:
             (self.path / role / "mooncake").mkdir(parents=True)
         if role == "vllm" and self.c.mode.get("requester_offload"):
             (self.path / role / "buckets").mkdir()
-        self.ids[role] = docker(*services.command(self.c, self.node, role, self.selected_bdfs))
+        self.ids[role] = docker(*self.command(role))
         self.save()
         if not self.c.nof and role in ("client", "master"):
             docker("exec", self.ids[role], "spdiag", "start")
@@ -137,6 +193,9 @@ class Deployment:
     def start(self):
         self.precheck()
         c = self.c
+        if c.nof and self.image_receipt.exists():
+            require(json.loads(self.image_receipt.read_text()) == self.image_snapshot(),
+                    "预检后镜像或配置变化，请重新预检")
         if self.selected_bdfs and self.selection.exists():
             checked = json.loads(self.selection.read_text())
             require(checked == {"labels": c.labels, "bdfs": self.selected_bdfs},
@@ -237,6 +296,8 @@ class Deployment:
             self.start()
         elif action == "precheck":
             self.precheck()
+            if self.c.nof:
+                write(self.image_receipt, self.image_snapshot())
             if self.selected_bdfs:
                 write(self.selection, {"labels": self.c.labels, "bdfs": self.selected_bdfs})
         else:

@@ -89,7 +89,7 @@ class Controller:
             if action == "precheck":
                 tickets = {}
             elif action == "start":
-                require(set(tickets) == set(nodes), "请先用相同配置完成所有节点预检")
+                require(old.get("checked") and set(tickets) == set(nodes), "请先用相同配置完成所有节点预检")
                 require(confirmation == c.tag, "请确认测试盘可以覆盖并核对轮次名")
                 locked = True
             else:
@@ -108,17 +108,19 @@ class Controller:
             return self.start_thread(c, action)
 
     def ping(self, nodes, stores):
+        inventory = {}
         def check(n):
             try:
                 data = self.send(n, dict(op="ping"))
                 require(data["node"] == n, "节点身份不匹配")
+                inventory[n] = data.get("images", {})
                 if n in stores and data.get("root") is False:
                     return "已连接，Target 需要 root 或 --sudo"
                 return "忙碌" if data["busy"] else "在线"
             except Exception as exc:
                 return str(exc)
         with ThreadPoolExecutor(len(nodes)) as pool:
-            return dict(connections=dict(zip(nodes, pool.map(check, nodes))))
+            return dict(connections=dict(zip(nodes, pool.map(check, nodes))), inventory=inventory)
 
     def cancel(self):
         with self.lock:
@@ -141,6 +143,14 @@ class Controller:
                 state["message"] = "已完成" if success else "操作未全部完成，请检查各节点日志"
                 if self.cancelled:
                     state["message"] = "回放已取消，请检查输出" if not success else "回放已结束"
+                if action == "precheck" and success:
+                    snapshots = [row["images"] for row in state["nodes"].values()]
+                    sources = {source for item in snapshots for source in item["sources"]}
+                    targets = {item["images"]["target"] for item in snapshots if "target" in item["images"]}
+                    if len(sources) > 1 or len(targets) > 1:
+                        state["message"] = "镜像不一致，请核对各 Target 的镜像 ID 和 vLLM 的 NoF 来源"
+                        state["tickets"] = {}
+                        success = False
                 state["checked"] = action == "precheck" and success
                 if action == "stop" and success:
                     state["stopped"] = True
@@ -177,6 +187,7 @@ class Controller:
             with self.lock:
                 row.update(status="完成" if result["ok"] else "失败", log=result["log"])
                 if action == "precheck" and result["ok"]:
+                    row["images"] = result["images"]
                     state["tickets"][node] = result["ticket"]
                     state["selections"][node] = result["bdfs"]
                 if "results" in result:

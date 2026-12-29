@@ -36,7 +36,8 @@ class ConsoleTest(unittest.TestCase):
             raise ValueError("simulated offline")
         if req["action"] == "start":
             self.assertEqual(req["ticket"], "ticket-" + host)
-        return dict(done=True, ok=True, log="ok", bdfs=["disk"], ticket="ticket-" + host)
+        return dict(done=True, ok=True, log="ok", bdfs=["disk"], ticket="ticket-" + host,
+                    images=dict(images={}, sources=[]))
 
     def run_step(self, action):
         self.ctrl.dispatch(action, self.opts, self.opts["tag"])
@@ -150,6 +151,18 @@ class ConsoleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_step("start")
 
+    def test_mismatch_prevents_cluster_start(self):
+        def different_sources(node, req):
+            result = self.send(node, req)
+            result["images"]["sources"] = ["base2" if node == "node1" else "base1"]
+            return result
+        self.ctrl.send = different_sources
+        result = self.run_step("precheck")
+        self.assertFalse(result["checked"])
+        self.assertIn("镜像不一致", result["message"])
+        with self.assertRaisesRegex(ValueError, "预检"):
+            self.run_step("start")
+
     def test_order_history_and_replay_scope(self):
         self.assertNotIn("tickets", self.run_step("precheck"))
         self.assertTrue(self.run_step("start")["locked"])
@@ -205,6 +218,7 @@ class ConsoleTest(unittest.TestCase):
             proc.return_value.poll.return_value = 0
             selection = c.run / "precheck/node3.json"
             write(selection, dict(labels=c.labels, bdfs=list(range(11))))
+            write(selection.with_name("node3-images.json"), dict(labels=c.labels, images={}, sources=[]))
             result = w.call(dict(req, action="precheck"))
             self.assertNotIn("private-value", str(proc.call_args.args))
             write(selection, dict(labels=c.labels, bdfs=[]))
@@ -294,6 +308,7 @@ def arg(k): return sys.argv[sys.argv.index(k)+1]
 path = Path(arg('--output')) / arg('--tag') / 'precheck' / 'node3.json'
 path.parent.mkdir(parents=True)
 path.write_text(json.dumps(dict(labels=LABELS, bdfs=list(range(11)))))
+path.with_name('node3-images.json').write_text(json.dumps(dict(labels=LABELS, images={}, sources=[])))
 print('safe simulated precheck')
 """
         opts = defaults(cfg, SCENES[1])

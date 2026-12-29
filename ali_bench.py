@@ -87,7 +87,7 @@ def main(actions=None):
                 for n in case["concurrency"]:
                     folder = c.run / "benchmark" / label / f"c{n}"
                     replay_commands[n] = replay.command(c, case, n, folder)
-                if not preview and a.action in ("precheck", "all") and a.node == c.driver:
+                if not preview and not c.nof and a.action in ("precheck", "all") and a.node == c.driver:
                     replay.precheck(c, case)
 
         if a.action == "render":

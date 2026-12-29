@@ -64,6 +64,8 @@ class Worker:
             checked = load_config(receipt)
             require(checked.get("labels") == c.labels and checked["ticket"] == req.get("ticket"),
                     "需要本轮预检成功的凭据")
+            require(load_config(Deployment(c, self.node).image_receipt) == checked["images"],
+                    "镜像清单已变化，请重新预检")
             if self.node in c.stores:
                 selection = load_config(c.run / "precheck" / (self.node + ".json"))
                 require(selection == {"labels": c.labels, "bdfs": checked["bdfs"]}, "预检盘清单已变化")
@@ -114,8 +116,10 @@ class Worker:
                 require(selected["labels"] == c.labels, "选盘配置不一致")
                 bdfs = selected["bdfs"]
                 require(len(bdfs) == c.mode["disks_per_target"], "预检盘数不一致")
-            result.update(ticket=secrets.token_hex(16), bdfs=bdfs)
-            write(path.parent / "checked.json", dict(labels=c.labels, ticket=result["ticket"], bdfs=bdfs))
+            images = load_config(Deployment(c, self.node).image_receipt)
+            require(images["labels"] == c.labels, "镜像清单与本轮配置不一致")
+            result.update(ticket=secrets.token_hex(16), bdfs=bdfs, images=images)
+            write(path.parent / "checked.json", dict(labels=c.labels, ticket=result["ticket"], bdfs=bdfs, images=images))
         if job["action"] == "run":
             summary = c.run / "benchmark" / job["batch"] / "summary.csv"
             if summary.is_file():

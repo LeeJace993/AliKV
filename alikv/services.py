@@ -4,6 +4,7 @@ import json
 from .cluster import GIB
 from .monitor import provision
 
+GPU_UTILIZATION = 0.9
 LABEL = "org.alikv.run"
 CONFIG = "/tmp/mooncake_config.json"
 
@@ -85,7 +86,7 @@ def base_workload(c, node, role):
     args = ["vllm", "serve", "/workspace/share/" + model, "--host", "0.0.0.0",
             "--port", str(p["vllm"]), "--served-model-name", model, "--dtype", "auto",
             "--tensor-parallel-size", "1", "--enable-prefix-caching", "--gpu-memory-utilization",
-            "0.9", "--max-model-len", "30000", "--enable-auto-tool-choice", "--tool-call-parser",
+            str(GPU_UTILIZATION), "--max-model-len", "30000", "--enable-auto-tool-choice", "--tool-call-parser",
             "hermes", "--trust-remote-code"]
     if c.store_enabled:
         env.update(MOONCAKE_CONFIG_PATH=CONFIG, MC_STORE_WARMUP="1",

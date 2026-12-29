@@ -39,6 +39,23 @@ def locked(file):
         return True
 
 
+def image_inventory():
+    fmt = '{{.Repository}}:{{.Tag}} {{.ID}} {{.Label "org.alikv.nof.role"}}'
+    output = subprocess.check_output(["docker", "--host", "unix:///var/run/docker.sock",
+                                      "image", "ls", "--no-trunc", "--format", fmt],
+                                     text=True, timeout=15)
+    images = {}
+    for row in output.splitlines():
+        parts = row.split()
+        if len(parts) < 2 or "<none>" in parts[0]:
+            continue
+        ref, image = parts[:2]
+        role = parts[2] if len(parts) > 2 and parts[2] in ("runtime", "vllm") else ""
+        if role or re.search("alikv|mooncake|vllm|prometheus|grafana|spdk|etcd", ref, re.I):
+            images[ref] = dict(id=image.removeprefix("sha256:"), role=role)
+    return images
+
+
 def dispatch(data, workspace):
     node, req = data["node"], data["request"]
     if not re.fullmatch("node[1-4]", node) or sys.version_info < (3, 10):
@@ -57,7 +74,7 @@ def dispatch(data, workspace):
         if (root / "lock").exists():
             with (root / "lock").open("rb") as lock:
                 busy = locked(lock)
-        return dict(node=node, busy=busy, root=os.geteuid() == 0)
+        return dict(node=node, busy=busy, root=os.geteuid() == 0, images=image_inventory())
 
     job_id = req["request_id"] if op in ("submit", "resume") else req["id"]
     if not re.fullmatch("[0-9a-f]{32}", job_id):

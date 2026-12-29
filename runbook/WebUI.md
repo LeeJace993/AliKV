@@ -33,12 +33,14 @@ python ali_bench.py webui --port 8310 --open
 
 如果返回 `Permission denied (publickey,...)`，说明服务器拒绝了登录认证。先核对页面上的账号与私钥路径。文件存在只表明找到了文件。还需要该账号授权对应公钥，如私钥有口令，需确保当前 OpenSSH 客户端能使用已解锁的 ssh-agent。控制台不弹密码框，严格校验主机指纹。登录提示中的 `Authorized users only` 是服务器公告。
 
-- 「检查连接」只访问当前场景的节点，校验 Linux Python 3.10+、业务 IP、Docker 命令及本机 socket 访问权限。Target 接管 NVMe 需要 root。可使用已有 root 账号或明确开启 `--sudo`，后者要求各参与节点均可执行非交互 `sudo -n`。同一轮次保持相同账号、权限和配置。
+- 「检查连接」只访问当前场景的节点，校验 Linux Python 3.10+、业务 IP、Docker 命令及本机 socket 访问权限，并列出相关镜像、ID 和 AliKV 用途标签。Target 接管 NVMe 需要 root。可使用已有 root 账号或明确开启 `--sudo`，后者要求各参与节点均可执行非交互 `sudo -n`。同一轮次保持相同账号、权限和配置。
 - 请先核对[实跑条件](NoF.md#2-实跑条件)和 [cluster.json](../Services-Deployment-ali/cluster.json) 中的 IP、模型、镜像和宿主机路径。需要时用 `-c 路径` 指定配置副本。现场需预置镜像、驱动、模型、回放环境和专用测试盘。程序不拉镜像。监控链接需要浏览器能访问 node1 的 Grafana 和 Prometheus 端口。
 - 预检等任务会通过标准输入传输指定的运行脚本和配置。远端工作目录为 `/home/yin/alikv/<node>/`，须在独享、可信且可写的目录下运行。脚本按版本缓存。每个节点一次执行一个任务，任务结束后退出。不会开放远程 Docker API。部署后容器持续运行，需在网页主动停止。
 - 管理机首次下发任务时生成 `outputs/console/credentials.json`，含 vLLM 令牌和 Grafana 的 admin 密码。只向 node1 提供 Grafana 密码。凭据、日志与结果按敏感数据保管，不要提交到 Git。使用 `--data` 可替换管理机的 `outputs/console` 目录。
 
 ## 3. 每轮测试
+
+首次请按[镜像准备](Images.md)核对 node1 和 node3。点击「检查连接」后，展开「镜像」查看各机列表。输入框提供带相应用途标签的镜像候选，runtime 候选要求所有 Target 上的同名镜像 ID 一致。基础镜像和未验证镜像仍会列在明细中。预填值是构建输出名称，页面不会自动构建、拉取或分发。
 
 1. 在 **服务部署** 选择两节点裸 NoF 或四节点 VSegment。新建独立轮次，核对镜像名。设备默认 auto，按场景自动选择有 ACTIVE EID 的裸 udma 或 bonding 设备。raw 和 bond 表示模式，同场景的模式名会转换为 auto。也可填真实设备名。
 2. 填写每台 SSD_COUNT。两节点默认 7，四节点默认 11。四节点默认每个 VSegment 有 4 个成员，预建 5 卷，按实际容量调整。可以展开端口、SPDK、Mooncake 参数和指定盘清单。

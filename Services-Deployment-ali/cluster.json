@@ -54,8 +54,10 @@
     }
   },
   "nof": {
-    "runtime_image": "mooncake-runtime-nof-vsegment:202612091147.a09e1bd0c",
-    "vllm_image": "alikv-vllm-nof:local",
+    "runtime_base": "mooncake-runtime-nof-vsegment:202612221419.a09e1bd0c",
+    "vllm_base": "codeagent-vllm:latest",
+    "runtime_image": "alikv-nof-runtime:202612221419.a09e1bd0c",
+    "vllm_image": "alikv-vllm-nof:202612221419.a09e1bd0c",
     "hugepages": "/mnt/hugepages",
     "bdev": "nvme",
     "disks": {"node1": [], "node2": [], "node3": [], "node4": []},
