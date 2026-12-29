@@ -1,5 +1,7 @@
 # AliKV · Docker NoF 测试
 
+希望从一台电脑管理所有服务时，请使用 [WebUI 集中管理](WebUI.md)。本文介绍单机 CLI 和两种入口共用的实跑条件。
+
 使用团队的 `~/nof/upstream/mooncake-vesegment` 和 `~/nof/spdk`。本次按本地源码 dc5d301d 和 44fca8a72 核对。保留 [Official_pipeline.md](../Official_pipeline.md) 的 Qwen3-8B、forced 回放及第 3 节拓扑。JD 参照 `6.mooncake-vesegment/k8s_deploy/` 下的两套 rank 服务。所有命令在各自节点本地执行。无需 Kubernetes 或远端控制器。
 
 | 场景 | 两节点 nof-2node | 四节点 nof-vsegment-4node |
@@ -19,7 +21,7 @@
 
 ## 1. 在本地网页填写参数
 
-在项目根目录用 Python 3.10+ 生成离线网页，打开打印出的 file URL。分发包也带两份预生成网页。页面无后端，下载配置不会修改仓库或启动任何服务。
+在项目根目录用 Python 3.10+ 生成离线网页，打开打印出的 file URL。页面无后端，下载配置不会修改仓库或启动任何服务。
 
 ```bash
 python3 ali_bench.py ui --scenario nof-vsegment-4node
@@ -34,7 +36,7 @@ python3 ali_bench.py ui --scenario nof-2node
 
 ## 2. 实跑条件
 
-- 把相同项目与同一份下载的 JSON 放到所有参与节点。各节点需本地 Docker、可用 host 网络、时钟同步、独立输出目录。仅在隔离的可信测试网使用。Master、etcd 和监控端口在测试网可达，etcd 为单实例，无 TLS 和认证。
+- 仅在手动使用 CLI 时才需要把项目与同一份 JSON 放到所有参与节点。WebUI 自动下发所需文件。各节点需本地 Docker、可用 host 网络、时钟同步、独立输出目录。仅在隔离的可信测试网使用。Master、etcd 和监控端口在测试网可达，etcd 为单实例，无 TLS 和认证。
 - `nof.runtime_image` 是 JD 历史标签，`nof.vllm_image` 是待替换的本地标签。按实际已分发镜像填写。工具不拉取镜像。运行时需有 etcd、`/home/Mooncake/outputs/bin/{mooncake_master,nof_register}`、`/home/mooncake/spdk/{bin/nvmf_tgt,scripts/rpc.py,python,target_nvme_takeover.sh}`、urma_admin、Python、flock、lsblk 等。SPDK 需支持独立 iobuf、自定义 NQN、逐盘 ReadCache 和跳过全局 VFIO 恢复。
 - vLLM 镜像须有匹配团队版本的 Mooncake Python 包、动态库、MooncakeStoreConnector 和 `kvcache_trace.force_tokens`。核对构建项 USE_NOF、USE_NOF_URMA、STORE_USE_ETCD 和 UB 支持。若测 GPU Direct，另核实 USE_NOF_GPU_DIRECT 和真实数据路径。仅设置 kvtest 的整池注册环境变量无法证明 vLLM 调用了注册 API。
 - 使用有权限的专用测试机。target 需本机 root 和特权容器，预先准备 VFIO、nvme 驱动及 JD takeover 需要的 no-IOMMU 环境。此模式缺少 DMA 隔离，脚本不修改内核开关、不重挂 sysfs。每台需 `nof.hugepages` 指向已挂载的 pagesize=2M hugetlbfs。默认 target 单独至少留 4 GiB 空闲大页，另为 Master 和 vLLM 留余量。target 预留 8 个逻辑 CPU 的亲和范围，6 个 reactor。其他容器仍可能占用同一 CPU。

@@ -1,6 +1,24 @@
 # AliKV 测试工具
 
-本轮关注 **Docker NoF 两节点和四节点**。先看 [NoF 操作手册](runbook/NoF.md)。保留官方 Qwen3-8B 和 SWE-smith forced 回放，存储使用团队 Mooncake、SPDK target 和 nof_register。四节点默认每台 11 块盘，每个 VSegment 4 个成员。两节点使用裸 NoF，关闭 VSegment 和 ReadCache。
+## 从一个 WebUI 管理 AliKV
+
+在有免密登录权限的 **Windows 管理机** 上启动一次。Linux 节点按需执行 Docker 部署和压测，无需逐台安装 AliKV、启动 WebUI 或常驻服务。需要 Python 3.10+ 和已有免密配置的 OpenSSH。
+
+```powershell
+python ali_bench.py webui --port 8310 --open
+```
+
+也可双击 `start-webui.cmd`。打开 [http://127.0.0.1:8310](http://127.0.0.1:8310/)。默认按 IP 连接，如果平时用 `node1`、`node3` 等别名，加 `--use-node-names`。若使用 root 加 IP 登录，加 `--ssh-user root`。详见 [WebUI 连接与操作](runbook/WebUI.md)。
+
+在「服务部署」选择场景，检查连接，预检后核对盘清单，再启动服务。随后在「SWE 回放」运行测试，在「日志与结果」查看汇总和监控。结束时采集并停止该轮。
+
+- 两节点默认只使用 node1 和 node3，node3 提供 7 块 SSD，关闭 VSegment、ReadCache 和文件 offload。
+- 四节点默认每台 11 块盘，每卷 4 成员。SSD_COUNT 和成员数可在界面调整。设备保留 auto，BDF 可留空。**压测会覆盖选中的盘，启动前需核对预检清单。**
+- 使用团队的 Mooncake NoF、SPDK、nof_register 和 [Official_pipeline.md](Official_pipeline.md) 的 Qwen3-8B 强制回放。业务镜像、模型和测试硬件仍需在现场备好。
+
+## 独立命令行和离线配置
+
+[NoF 操作手册](runbook/NoF.md) 说明节点本地 CLI 和硬件前置条件。原 [DRAM 操作手册](runbook/DRAM.md) 保留。以下命令显式传入场景名时生成离线 HTML 或打印计划。
 
 ```bash
 python3 ali_bench.py ui --scenario nof-vsegment-4node
@@ -8,12 +26,9 @@ python3 ali_bench.py ui --scenario nof-2node
 python3 ali_bench.py plan --scenario nof-vsegment-4node
 ```
 
-用浏览器打开输出的 HTML，填写参数后下载 JSON。用 `-c 文件名.json` 传给各节点同一份配置。两节点默认 7 块盘，四节点每台默认 11 块。只需设置 SSD_COUNT，BDF 可留空。实跑前核对团队镜像和 precheck 选盘结果。压测会覆盖选中盘的数据。CLI 未指定场景时仍沿用原 dram 默认值，NoF 请显式传入场景名。原 [DRAM 操作手册](runbook/DRAM.md) 保留。
-
-参照 JD v8 把服务生命周期和工作负载分开。这里是节点本地 CLI。每台机器只管自己的 Docker，通过 Prometheus 的轮次标签、Mooncake 容量和 HTTP 接口协调启动。没有 SSH、跨主机文件复制或常驻管理后端。Grafana 用来看指标，服务管理和压测用命令行。
-
 | 入口 | 作用 |
 |---|---|
+| [webui/](webui/) | 本机控制台、OpenSSH 调度和远端任务 |
 | [Services-Deployment-ali/deploy.py](Services-Deployment-ali/deploy.py) | ui、plan、render、precheck、start、status、health、collect、stop |
 | [Services-Deployment-ali/cluster.json](Services-Deployment-ali/cluster.json) | 拓扑、端口、镜像、设备、场景、Harbor 路径 |
 | [mp-yh_ali/benchmark.py](mp-yh_ali/benchmark.py) | run 并发矩阵、export 按 Unix 时间窗口补采 |
@@ -72,4 +87,4 @@ render 的文件位于 `outputs/demo/render/`。实际 start 从同一份配置�
 
 ## 历史资料
 
-[HANDOFF.md](HANDOFF.md) 保存原始现场记录。[legacy/](legacy/) 保存原版设计、配置、手册和旧脚本文本，仅供追溯。旧流程中的远端执行、清盘、全局清理和宽匹配杀进程均未沿用。新入口不兼容原先的 SSH 配置和破坏性清理子命令。
+[HANDOFF.md](HANDOFF.md) 保存原始现场记录。[legacy/](legacy/) 保存原版设计、配置、手册和旧脚本文本，仅供追溯。WebUI 使用管理机的 OpenSSH 配置。旧流程中的全局清理和宽匹配杀进程命令均未沿用。

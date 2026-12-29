@@ -1,0 +1,256 @@
+import copy
+import http.client
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from alikv.cluster import write
+from webui.backend import main, node
+from webui.backend.controller import Controller
+from webui.backend.transport import Transport
+from webui.backend.profile import SCENES, defaults, load_config, profile
+
+
+class ConsoleTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.cfg = load_config()
+        self.opts = defaults(self.cfg, SCENES[1])
+        self.calls = []
+        self.offline = None
+        self.ctrl = Controller(self.cfg, self.directory, self.send)
+
+    def send(self, host, req):
+        self.calls.append((host, req["action"]))
+        if host == self.offline:
+            raise ValueError("simulated offline")
+        if req["action"] == "start":
+            self.assertEqual(req["ticket"], "ticket-" + host)
+        return dict(done=True, ok=True, log="ok", bdfs=["disk"], ticket="ticket-" + host)
+
+    def run_step(self, action):
+        self.ctrl.dispatch(action, self.opts, self.opts["tag"])
+        for _ in range(300):
+            data = self.ctrl.snapshot()
+            if not data["active"]:
+                return data["state"]
+            time.sleep(.01)
+        self.fail("controller operation timed out")
+
+    def test_defaults_and_aliases(self):
+        for scene, mode, count in zip(SCENES, ("raw", "bond"), (7, 11)):
+            opts = defaults(self.cfg, scene)
+            opts["devices"]["node3"] = mode
+            c = profile(self.cfg, opts, self.directory)
+            self.assertEqual(c.mode["disks_per_target"], count)
+            self.assertEqual(c.nof["devices"]["node3"], "auto")
+            self.assertEqual(c.cfg, self.cfg)
+
+    def test_reject_untrusted_fields(self):
+        for key, value in [("tag", "../unsafe"), ("runtime_image", "--privileged"),
+                           ("share", "/"), ("count", -1), ("disks_per_target", 0)]:
+            with self.assertRaises(ValueError):
+                profile(self.cfg, {**self.opts, key: value}, self.directory)
+        self.opts["tuning"]["LD_PRELOAD"] = "x"
+        with self.assertRaises(ValueError):
+            profile(self.cfg, self.opts, self.directory)
+
+    def test_start_requires_current_precheck_and_confirmation(self):
+        with self.assertRaises(ValueError):
+            self.run_step("start")
+        self.offline = "node2"
+        self.assertFalse(self.run_step("precheck")["checked"])
+        with self.assertRaises(ValueError):
+            self.run_step("start")
+        self.offline = None
+        self.assertTrue(self.run_step("precheck")["checked"])
+        with self.assertRaises(ValueError):
+            self.ctrl.dispatch("start", self.opts)
+        self.opts["member_count"] = 8
+        with self.assertRaises(ValueError):
+            self.run_step("start")
+
+    def test_order_history_and_replay_scope(self):
+        self.assertNotIn("tickets", self.run_step("precheck"))
+        self.assertTrue(self.run_step("start")["locked"])
+        self.ctrl = Controller(self.cfg, self.directory, self.send)
+        self.opts["concurrency"] = [2, 4]
+        self.calls.clear()
+        self.run_step("run")
+        self.assertEqual(self.calls, [("node1", "run")])
+        with self.assertRaises(ValueError):
+            self.ctrl.dispatch("status", {**self.opts, "member_count": 8})
+        self.assertTrue(self.run_step("stop")["stopped"])
+        self.assertEqual(self.calls[1], ("node1", "stop"))
+        self.assertEqual(self.calls[-1], ("node3", "stop"))
+        self.assertEqual(set(self.calls[2:-1]), {("node2", "stop"), ("node4", "stop")})
+
+    def test_recover_only_polls_existing_job(self):
+        self.run_step("precheck")
+        state = self.ctrl.current
+        state.update(busy=True, checked=False)
+        self.ctrl.persist()
+        calls = []
+        def receive(host, req):
+            calls.append((req["op"], req["request_id"]))
+            return self.send(host, req)
+        ctrl = Controller(self.cfg, self.directory, receive)
+        self.assertTrue(ctrl.snapshot(self.opts["tag"])["state"]["interrupted"])
+        ctrl.resume(self.opts["tag"])
+        for _ in range(100):
+            if not ctrl.snapshot()["active"]:
+                break
+            time.sleep(.01)
+        self.assertTrue(ctrl.snapshot()["state"]["checked"])
+        self.assertEqual(calls, [("resume", state["request_id"])] * 4)
+
+    def test_stop_failure_protects_master(self):
+        self.opts = defaults(self.cfg, SCENES[0])
+        self.run_step("precheck")
+        self.run_step("start")
+        self.offline = "node1"
+        self.assertFalse(self.run_step("stop")["stopped"])
+        self.assertNotIn(("node3", "stop"), self.calls)
+        self.assertEqual(set(n for n, _ in self.calls), {"node1", "node3"})
+
+    def test_node_rejects_unapproved_commands_and_stale_disks(self):
+        c = profile(self.cfg, self.opts, self.directory)
+        w = node.Worker(self.cfg, "node3", {"VLLM_API_KEY": "private-value"}, self.directory)
+        req = dict(op="submit", request_id="test", action="shell", config_id=c.labels["config_id"], options=self.opts)
+        with self.assertRaises(ValueError):
+            w.call(req)
+        with self.assertRaises(ValueError):
+            w.call(dict(req, action="status", config_id="wrong"))
+        with patch("webui.backend.node.subprocess.Popen") as proc:
+            proc.return_value.poll.return_value = 0
+            selection = c.run / "precheck/node3.json"
+            write(selection, dict(labels=c.labels, bdfs=list(range(11))))
+            result = w.call(dict(req, action="precheck"))
+            self.assertNotIn("private-value", str(proc.call_args.args))
+            write(selection, dict(labels=c.labels, bdfs=[]))
+            with self.assertRaisesRegex(ValueError, "清单"):
+                w.call(dict(req, action="start", ticket=result["ticket"]))
+            self.assertEqual(proc.call_count, 1)
+
+    @unittest.skipUnless(os.getenv("ALIKV_TEST_LOOPBACK") == "1", "enable loopback tests")
+    def test_browser_api(self):
+        with main.server(0, self.cfg, self.directory) as httpd:
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            try:
+                conn = http.client.HTTPConnection(*httpd.server_address, timeout=5)
+                conn.request("GET", "/api/init")
+                token = json.loads(conn.getresponse().read())["token"]
+                for origin, status in [("https://example.invalid", 400),
+                                       (f"http://127.0.0.1:{httpd.server_port}", 200)]:
+                    conn.request("POST", "/api/action", json.dumps(dict(action="plan", options=self.opts)),
+                                 {"Content-Type": "application/json", "Origin": origin, "X-AliKV": token})
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, status, response.read())
+                conn.close()
+            finally:
+                httpd.shutdown()
+
+    def test_check_connections_respects_scene_and_permissions(self):
+        seen = set()
+
+        def check(host, req):
+            self.assertEqual(req, {"op": "ping"})
+            seen.add(host)
+            return dict(node=host, busy=False, root=False)
+
+        self.ctrl.send = check
+        data = self.ctrl.dispatch("ping", defaults(self.cfg, SCENES[0]))
+        self.assertEqual(seen, {"node1", "node3"})
+        self.assertEqual(data["connections"]["node1"], "在线")
+        self.assertIn("--sudo", data["connections"]["node3"])
+        seen.clear()
+        self.ctrl.dispatch("ping", self.opts)
+        self.assertEqual(seen, set(self.cfg["nodes"]))
+
+    def test_transport_keeps_credentials_and_sources_out_of_argv(self):
+        identity = self.directory / "private key"
+        identity.touch()
+        with patch("webui.backend.transport.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b'{"node":"node1","busy":false}', b"")
+            client = Transport(self.cfg, self.directory, user="root", port=2222, identity=identity)
+            self.assertFalse(run.called)
+            client("node1", dict(op="ping"))
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[-2], "root@" + self.cfg["nodes"]["node1"])
+            self.assertIn("StrictHostKeyChecking=yes", cmd)
+            self.assertIn("BatchMode=yes", cmd)
+            self.assertIn(str(identity), cmd)
+            self.assertNotIn("sources", json.loads(run.call_args.kwargs["input"]))
+            self.assertFalse((self.directory / "credentials.json").exists())
+            client("node3", dict(op="submit"))
+            data = json.loads(run.call_args.kwargs["input"])
+            self.assertNotIn("GF_SECURITY_ADMIN_PASSWORD", data["env"])
+            self.assertNotIn(data["env"]["VLLM_API_KEY"], str(run.call_args.args))
+            self.assertIn("Services-Deployment-ali/nof/target.sh", data["sources"])
+            self.assertFalse(any("outputs" in path for path in data["sources"]))
+            client("node1", dict(op="submit"))
+            env = json.loads(run.call_args.kwargs["input"])["env"]
+            self.assertIn("GF_SECURITY_ADMIN_PASSWORD", env)
+            self.assertEqual(env["VLLM_API_KEY"], data["env"]["VLLM_API_KEY"])
+            with self.assertRaises(ValueError):
+                Transport(self.cfg, self.directory, user="root;echo")
+            with self.assertRaises(ValueError):
+                Transport(self.cfg, self.directory, port=65536)
+            alias = Transport(self.cfg, self.directory, aliases=True, sudo=True)
+            alias("node3", dict(op="ping"))
+            self.assertEqual(run.call_args.args[0][-2], "node3")
+            self.assertTrue(run.call_args.args[0][-1].startswith("sudo -n -H "))
+
+    @unittest.skipUnless(os.getenv("ALIKV_TEST_LOOPBACK") == "1" and os.name == "posix", "Linux loopback only")
+    def test_local_job_roundtrip(self):
+        # Replace OpenSSH entirely. Only run a fake precheck in a temporary workspace.
+        cfg = copy.deepcopy(self.cfg)
+        cfg["nodes"]["node3"] = "127.0.0.1"
+        client = Transport(cfg, self.directory)
+        client.sources["ali_bench.py"] = """
+import json, sys
+from pathlib import Path
+def arg(k): return sys.argv[sys.argv.index(k)+1]
+path = Path(arg('--output')) / arg('--tag') / 'precheck' / 'node3.json'
+path.parent.mkdir(parents=True)
+path.write_text(json.dumps(dict(labels=LABELS, bdfs=list(range(11)))))
+print('safe simulated precheck')
+"""
+        opts = defaults(cfg, SCENES[1])
+        c = profile(cfg, opts, self.directory)
+        client.sources["ali_bench.py"] = client.sources["ali_bench.py"].replace("LABELS", repr(c.labels))
+        run = subprocess.run
+
+        def simulate(argv, **kwargs):
+            command = argv[-1].replace("/home/yin/alikv", str(self.directory / "local"))
+            self.assertTrue(command.startswith("python3 -I"))
+            return run(["/bin/sh", "-c", command], **kwargs)
+
+        with patch("webui.backend.transport.subprocess.run", side_effect=simulate):
+            req = dict(op="submit", action="precheck", request_id="a"*32,
+                       config_id=c.labels["config_id"], options=opts)
+            answer = client("node3", req)
+            self.assertFalse(answer["done"])
+            with self.assertRaises(ValueError):
+                client("node3", dict(op="cancel", id=answer["id"]))
+            for _ in range(50):
+                answer = client("node3", dict(op="poll", id=answer["id"]))
+                if answer["done"]:
+                    break
+                time.sleep(.05)
+            self.assertTrue(answer.get("ok"), answer)
+            self.assertIn("simulated precheck", answer["log"])
+            self.assertEqual(len(answer["bdfs"]), 11)
+            self.assertEqual(client("node3", dict(req, op="resume")), answer)
+            with self.assertRaises(ValueError):
+                client("node3", dict(req, op="resume", action="start"))
+            with self.assertRaises(ValueError):
+                client("node3", req)

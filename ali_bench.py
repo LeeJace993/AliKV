@@ -19,7 +19,12 @@ BENCH = ["run", "export"]
 
 
 def main(actions=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    console_mode = sys.argv[1:2] == ["webui"] or (sys.argv[1:2] == ["ui"] and
+                   not any(arg.split("=")[0] == "--scenario" for arg in sys.argv[2:]))
+    if console_mode and actions != BENCH:
+        from webui.backend.main import main as console
+        return console(sys.argv[2:])
+    parser = argparse.ArgumentParser(description=__doc__, epilog="集中控制台  python ali_bench.py webui --port 8310")
     parser.add_argument("action", choices=["plan"] + (actions or SERVICE + BENCH + ["all"]))
     parser.add_argument("-c", "--config", type=Path, default=ROOT / "Services-Deployment-ali/cluster.json")
     parser.add_argument("--scenario", choices=["hbm", "dram", "ssd", "official-dram", "dram-v8", "nof-2node", "nof-vsegment-4node"], default="dram")

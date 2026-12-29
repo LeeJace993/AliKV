@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AliKV · NoF 控制台</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+<body>
+<aside>
+  <div class="brand"><b>AK</b> AliKV</div>
+  <p class="over">NOF WORKSPACE</p>
+  <nav>
+    <button data-tab="deploy" class="selected">服务部署</button>
+    <button data-tab="bench">SWE 回放</button>
+    <button data-tab="logs">日志与结果</button>
+    <button data-tab="setup">连接设置</button>
+  </nav>
+  <p class="over">最近轮次</p>
+  <div id="history"></div>
+  <div class="local">本地控制台 <code id="port"></code></div>
+</aside>
+<main>
+<header><div><h1 id="heading">服务部署</h1><p id="subhead"></p></div>
+<div class="actions"><button id="resume" hidden>恢复任务</button><button id="new">新建轮次</button><button data-act="ping">检查连接</button></div></header>
+<div id="message" role="status">正在读取配置…</div>
+<div id="context" class="card">
+  <div class="scenes"><button data-scene="nof-2node"><b>两节点 · 裸 NoF</b><small>Raw UDMA / PORT</small></button>
+  <button data-scene="nof-vsegment-4node"><b>四节点 · VSegment</b><small>Bond / BALANCE + IODIE</small></button></div>
+  <label>轮次名<input id="tag" maxlength="48" spellcheck="false"></label>
+  <div><small id="lock"></small><code id="id"></code></div>
+</div>
+<section id="deploy">
+  <article class="card">
+    <div class="row"><h2>节点与服务</h2><span class="pill" id="diskSummary"></span></div>
+    <div id="nodes"></div>
+    <div class="actions">
+      <button data-act="status">实例状态</button><button data-act="health">健康检查</button>
+      <button data-act="logs">查看容器日志</button><button data-act="collect">采集</button>
+      <button data-act="stop" class="danger">停止服务</button>
+    </div>
+  </article>
+  <article class="card">
+    <div class="row"><h2>部署参数</h2><button id="download">导出 JSON</button></div>
+    <fieldset id="config">
+      <div class="grid" id="disk"></div>
+      <p id="hint"></p>
+      <details open><summary>镜像</summary><div id="images" class="grid wide"></div></details>
+      <details><summary>服务端口</summary><div id="ports" class="grid"></div></details>
+      <details><summary>SPDK 和 Mooncake 参数</summary><div id="tuning" class="grid wide"></div></details>
+      <details id="pinBox"><summary>指定测试盘 BDF（可选）</summary>
+        <p>留空按数量选盘。固定盘时按节点填写完整清单，用空格或逗号分隔。</p>
+        <div id="pins" class="grid wide"></div>
+      </details>
+    </fieldset>
+  </article>
+  <article class="card" id="selection" hidden><h2>预检选盘结果</h2><div id="disks"></div></article>
+  <div class="actions bar"><span>请先核对预检清单。压测会覆盖所选盘的数据。</span>
+    <button data-act="precheck">预检</button><button class="primary" data-act="start">启动服务</button></div>
+</section>
+<section id="bench" hidden>
+  <article class="card"><h2>SWE-Smith · Qwen3-8B</h2>
+    <p>仅在 node1 启动 kvcache-replay。每档并发独立采集，复用当前部署。</p>
+    <div class="grid" id="replay"></div>
+    <p>forced · 30,000 上下文 · 最少 8,000 token · seed 20261011</p>
+    <div class="actions"><button data-act="run" class="primary">启动回放</button>
+    <button data-act="cancel" class="danger">取消回放</button></div>
+  </article>
+</section>
+<section id="logs" hidden>
+  <article class="card"><div class="row"><h2>本轮观测</h2><button data-act="logs">刷新容器日志</button></div>
+  <div class="actions" id="links"></div></article>
+  <article class="card"><div class="row"><h2>回放结果</h2><button id="resultsFile">下载汇总</button></div>
+  <div id="results"></div></article>
+</section>
+<section id="setup" hidden>
+  <article class="card">
+    <h2>管理机与远端节点</h2>
+    <p>只在有免密权限的电脑上启动这个页面。点击「检查连接」会验证所选节点的 IP、Python 和 Docker 访问权限。远端按需运行任务，无需安装 WebUI 或常驻服务。</p>
+    <h3>当前 OpenSSH 目标</h3>
+    <pre id="destinations"></pre>
+    <p>默认按 IP 使用本机的 OpenSSH 配置。如平时使用 node1、node3 等别名，关闭当前控制台后运行以下命令。</p>
+    <pre>python ali_bench.py webui --port 8310 --use-node-names</pre>
+    <p>若平时用 root 加 IP 登录，可使用下方命令。非 root 登录且已配置免密 sudo 时可添加 --sudo。</p>
+    <pre>python ali_bench.py webui --port 8310 --ssh-user root</pre>
+    <h3>预检与回放</h3>
+    <p>两节点只连接 node1、node3。四节点使用全部主机。远端需要 Python 3.10+、Docker、预置业务镜像和数据。Target 接管测试盘需要 root 权限。</p>
+    <p>在「服务部署」预检后核对所有盘。压测会覆盖选中的盘。回放只在 node1 执行，原始结果保留在远端。Grafana 的 admin 密码在管理机数据目录下的 credentials.json 中，请妥善保管。</p>
+  </article>
+</section>
+<article id="tasks" class="card" hidden><div class="row"><h2 id="taskName">最近操作</h2><span id="taskStatus"></span></div>
+<div id="taskLogs"></div></article>
+</main>
+</body></html>
