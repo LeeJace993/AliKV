@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -10,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import ali_bench
 from alikv.cluster import write
 from webui.backend import main, node
 from webui.backend.controller import Controller
@@ -44,6 +46,28 @@ class ConsoleTest(unittest.TestCase):
                 return data["state"]
             time.sleep(.01)
         self.fail("controller operation timed out")
+
+    def test_cli_web_port_is_independent_of_ssh_port(self):
+        for extra in ([], ["--ssh-port", "2222"]):
+            argv = ["ali_bench.py", "webui", "--port", "8401", "--open",
+                    "--data", str(self.directory), *extra]
+            with self.subTest(extra=extra), patch.object(sys, "argv", argv), \
+                    patch.object(main, "ThreadingHTTPServer") as http, patch("webbrowser.open") as browser:
+                server = http.return_value
+                server.__enter__.return_value = server
+                server.server_port = 8401
+                opened = threading.Event()
+                browser.side_effect = lambda url: opened.set()
+                self.assertEqual(ali_bench.main(), 0)
+                http.assert_called_once_with(("127.0.0.1", 8401), main.ConsoleHandler)
+                self.assertTrue(opened.wait(2))
+                browser.assert_called_once_with("http://127.0.0.1:8401/")
+                server.serve_forever.assert_called_once()
+                ssh = server.controller.send.argv
+                if extra:
+                    self.assertEqual(ssh[-2:], ["-p", "2222"])
+                else:
+                    self.assertNotIn("-p", ssh)
 
     def test_defaults_and_aliases(self):
         for scene, mode, count in zip(SCENES, ("raw", "bond"), (7, 11)):

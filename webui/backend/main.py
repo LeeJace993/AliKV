@@ -51,8 +51,8 @@ class ConsoleHandler(Handler):
         return ctrl.dispatch(action, req["options"], req.get("confirmation", ""))
 
 
-def server(port, base, folder, **connection):
-    send = Transport(base, folder, **connection)
+def server(port, base, folder, *, ssh_port=None, **connection):
+    send = Transport(base, folder, port=ssh_port, **connection)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), ConsoleHandler)
     httpd.controller = Controller(base, folder / "runs", send)
     httpd.initial = dict(token=secrets.token_urlsafe(32), nodes=base["nodes"],
@@ -78,7 +78,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         with server(args.port, load_config(args.config), args.data, ssh=args.ssh,
-                    user=args.ssh_user, port=args.ssh_port, identity=args.identity,
+                    user=args.ssh_user, ssh_port=args.ssh_port, identity=args.identity,
                     aliases=args.use_node_names, sudo=args.sudo) as httpd:
             url = f"http://127.0.0.1:{httpd.server_port}/"
             print("AliKV", url, flush=True)
