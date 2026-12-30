@@ -298,6 +298,13 @@ class ConsoleTest(unittest.TestCase):
         self.ctrl.dispatch("ping", self.opts)
         self.assertEqual(seen, set(self.cfg["nodes"]))
 
+    def test_inventory_failure_keeps_connection_status(self):
+        self.ctrl.send = lambda host, req: dict(node=host, busy=False, images=None, image_warning="daemon error")
+        data = self.ctrl.dispatch("ping", defaults(self.cfg, SCENES[0]))
+        self.assertEqual(data["connections"], {"node1": "在线", "node3": "在线"})
+        self.assertEqual(data["inventory"], {})
+        self.assertEqual(data["image_warnings"]["node3"], "daemon error")
+
     def test_transport_keeps_credentials_and_sources_out_of_argv(self):
         identity = self.directory / "private key"
         identity.touch()

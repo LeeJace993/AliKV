@@ -10,7 +10,7 @@ const images = {runtime_image:"Mooncake / SPDK", vllm_image:"vLLM / NoF"}
 const layout = {disks_per_target:"SSD_COUNT / 每台", member_count:"每卷成员数",initial_count:"预建卷 / 分区",
     stripe_bytes:"Stripe (B)",extent_bytes:"Extent (B)",read_cache_mib:"ReadCache (MiB)"}
 const replay = {batch:"批次名", count:"任务数", concurrency:"并发档位，用空格分隔"}
-let inventory={}, init, scene, state, pending=false, tab="deploy", polling, profiles={}
+let inventory={}, imageWarnings={}, init, scene, state, pending=false, tab="deploy", polling, profiles={}
 const el = (tag, text, cls) => {
     const item = document.createElement(tag)
     if (text !== undefined) item.textContent=text
@@ -54,6 +54,8 @@ function selectPage(name) {
 function showImages() {
     const view=$("inventory"), roles=init.topology[scene].roles
     view.replaceChildren()
+    for(const n of Object.keys(roles)) if(imageWarnings[n])
+        view.append(el("pre",n+" · "+imageWarnings[n]))
     for (const [field,kind] of [["runtime_image","runtime"],["vllm_image","vllm"]]) {
         const nodes=Object.keys(roles).filter(n=>roles[n].includes(kind==="runtime"?"target":"vllm"))
         const refs=inventory[nodes[0]]||{}
@@ -70,7 +72,7 @@ function showImages() {
         view.append(choices)
         for(const n of nodes) {
             const found=inventory[n]?.[$(field).value.trim()]
-            const status=!inventory[n]?"未检查":!found?"本机缺少，需构建或分发":
+            const status=!inventory[n]?"未检查":!found && imageWarnings[n]?"清单不完整":!found?"本机缺少，需构建或分发":
                 found.id.slice(0,12)+(found.role===kind?" · 用途匹配":" · 未验证 NoF 用途")
             view.append(el("p",n+" · "+images[field]+" · "+status))
         }
@@ -233,6 +235,7 @@ async function act(action) {
             tags.runtime_image+"\n"+tags.vllm_image+"\n不会启动业务服务或接管磁盘，也不会自动分发。继续？")) return
         confirmation=options.tag
         inventory={}
+        imageWarnings={}
         showImages()
     }
     if(["start","stop"].includes(action)) {
@@ -246,14 +249,18 @@ async function act(action) {
         const data=await api(action,{options,confirmation})
         if(action==="ping"){
             inventory=data.inventory||{}
+            imageWarnings=data.image_warnings||{}
             showImages()
             for(const [node,text] of Object.entries(data.connections)){
                 $("status-"+node).textContent=text
                 $("status-"+node).className=text==="在线"?"state good":"state"
             }
             const failed=Object.keys(data.connections).filter(n=>data.connections[n]!=="在线")
-            message(failed.length ? failed.join("、")+" 未就绪，请查看节点提示和「连接设置」。" :
-                "已检查当前场景的节点连接。",failed.length>0)
+            const notices=[]
+            if(failed.length) notices.push(failed.join("、")+" 未就绪，请查看节点提示。")
+            for(const [node,warning] of Object.entries(imageWarnings))
+                notices.push(node+" 镜像清单异常，"+warning)
+            message(notices.join(" ")||"已检查当前场景的节点连接。",notices.length>0)
         } else if(action==="cancel") message(data.message)
         else {
             showState(data)

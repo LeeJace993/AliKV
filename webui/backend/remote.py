@@ -39,21 +39,40 @@ def locked(file):
         return True
 
 
+def list_images(*options):
+    cmd = ["docker", "--host", "unix:///var/run/docker.sock", "image", "ls", "--no-trunc", *options]
+    try:
+        result = subprocess.run(cmd, text=True, errors="replace", capture_output=True, timeout=7)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("docker image ls 超时") from exc
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip() or f"退出码 {result.returncode}"
+        raise RuntimeError("docker image ls 失败，" + detail[-1000:])
+    return result.stdout.splitlines()
+
+
 def image_inventory():
-    fmt = '{{.Repository}}:{{.Tag}} {{.ID}} {{.Label "org.alikv.nof.role"}}'
-    output = subprocess.check_output(["docker", "--host", "unix:///var/run/docker.sock",
-                                      "image", "ls", "--no-trunc", "--format", fmt],
-                                     text=True, timeout=15)
+    rows = list_images("--format", "{{.Repository}}:{{.Tag}} {{.ID}}")
+    roles = {}
+    warning = ""
+    # Docker's image formatter has no .Label method. Match by full image ID
+    # so a tag change between calls cannot transfer a role to a different ID.
+    try:
+        for role in ("runtime", "vllm"):
+            for image in list_images("--quiet", "--filter", "label=org.alikv.nof.role=" + role):
+                roles[image.removeprefix("sha256:")] = role
+    except (RuntimeError, OSError) as exc:
+        warning = f"镜像用途查询不完整，{exc}"
     images = {}
-    for row in output.splitlines():
+    for row in rows:
         parts = row.split()
-        if len(parts) < 2 or "<none>" in parts[0]:
+        if len(parts) != 2 or "<none>" in parts[0]:
             continue
-        ref, image = parts[:2]
-        role = parts[2] if len(parts) > 2 and parts[2] in ("runtime", "vllm") else ""
+        ref, image = parts[0], parts[1].removeprefix("sha256:")
+        role = roles.get(image, "")
         if role or re.search("alikv|mooncake|vllm|prometheus|grafana|spdk|etcd", ref, re.I):
-            images[ref] = dict(id=image.removeprefix("sha256:"), role=role)
-    return images
+            images[ref] = dict(id=image, role=role)
+    return images, warning
 
 
 def dispatch(data, workspace):
@@ -74,7 +93,11 @@ def dispatch(data, workspace):
         if (root / "lock").exists():
             with (root / "lock").open("rb") as lock:
                 busy = locked(lock)
-        return dict(node=node, busy=busy, root=os.geteuid() == 0, images=image_inventory())
+        try:
+            images, warning = image_inventory()
+        except (RuntimeError, OSError) as exc:
+            images, warning = None, str(exc)
+        return dict(node=node, busy=busy, root=os.geteuid() == 0, images=images, image_warning=warning)
 
     job_id = req["request_id"] if op in ("submit", "resume") else req["id"]
     if not re.fullmatch("[0-9a-f]{32}", job_id):

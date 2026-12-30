@@ -114,19 +114,22 @@ class Controller:
             return self.start_thread(c, action)
 
     def ping(self, nodes, stores):
-        inventory = {}
+        inventory, warnings = {}, {}
         def check(n):
             try:
                 data = self.send(n, dict(op="ping"))
                 require(data["node"] == n, "节点身份不匹配")
-                inventory[n] = data.get("images", {})
+                if data.get("images") is not None:
+                    inventory[n] = data["images"]
+                if data.get("image_warning"):
+                    warnings[n] = data["image_warning"]
                 if n in stores and data.get("root") is False:
                     return "已连接，Target 需要 root 或 --sudo"
                 return "忙碌" if data["busy"] else "在线"
             except Exception as exc:
                 return str(exc)
         with ThreadPoolExecutor(len(nodes)) as pool:
-            return dict(connections=dict(zip(nodes, pool.map(check, nodes))), inventory=inventory)
+            return dict(connections=dict(zip(nodes, pool.map(check, nodes))), inventory=inventory, image_warnings=warnings)
 
     def cancel(self):
         with self.lock:
