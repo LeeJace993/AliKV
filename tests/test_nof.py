@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,6 +62,68 @@ class NoFTest(unittest.TestCase):
             self.assertEqual(services.store_config(c)["master_server_address"], "etcd://141.61.84.149:17779")
             self.assertIn(monitor.allocation_metric(c), monitor.queries(c)["allocated"][0])
             self.assertNotIn("master_total_capacity_bytes", str(monitor.queries(c)))
+
+    def test_peer_only_initiator(self):
+        expected = {"MC_NOF_GPU_REG_MODE": "peer", "MC_NOF_GPU_STAGING_FALLBACK": "0",
+                    "MC_UB_GPU_MODE": "gdr-peermem", "MC_UB_TRANSPORT_CPU_STAGING": "0"}
+        for scenario in (BARE, VSEG):
+            c = self.cluster(scenario)
+            initiator = services.command(c, c.server, "vllm")
+            target = services.command(c, c.master, "target")
+            self.assertIn("MC_NOF_WHOLE_POOL_STRICT=1", initiator)
+            self.assertIn("MC_NOF_WHOLE_POOL_REGISTER=1", initiator)
+            self.assertNotIn("MC_NOF_WHOLE_POOL_STRICT=1", target)
+            for key, value in expected.items():
+                self.assertEqual(initiator.count(f"{key}={value}"), 1)
+                self.assertFalse(any(arg.startswith(key + "=") for arg in target))
+        env = self.cfg["nof"]["initiator_env"]
+        for key in expected:
+            env.pop(key)
+        env.pop("MC_NOF_WHOLE_POOL_STRICT")
+        c = self.cluster(BARE)
+        legacy = services.command(c, c.server, "vllm")
+        for key, value in expected.items():
+            self.assertIn(f"{key}={value}", legacy)
+        self.assertIn("MC_NOF_WHOLE_POOL_STRICT=1", legacy)
+        with patch.dict(env, MC_NOF_WHOLE_POOL_REGISTER="0", MC_NOF_WHOLE_POOL_STRICT="0"):
+            control = services.command(c, c.server, "vllm")
+            self.assertIn("MC_NOF_WHOLE_POOL_STRICT=0", control)
+            self.assertIn("MC_NOF_GPU_REG_MODE=peer", control)
+        with patch.dict(env, MC_NOF_WHOLE_POOL_STRICT="0"):
+            with self.assertRaisesRegex(ValueError, "MC_NOF_WHOLE_POOL_STRICT"):
+                services.command(c, c.server, "vllm")
+        for key, value in (("MC_NOF_GPU_REG_MODE", "peermem"), ("MC_NOF_GPU_REG_MODE", "dmabuf"),
+                           ("MC_NOF_GPU_STAGING_FALLBACK", "1"), ("MC_UB_GPU_MODE", "staging"),
+                           ("MC_UB_TRANSPORT_CPU_STAGING", "1")):
+            with self.subTest(key=key, value=value), patch.dict(env, {key: value}):
+                with self.assertRaisesRegex(ValueError, key):
+                    services.command(c, c.server, "vllm")
+
+    def test_strict_entry_checks_wheel_before_starting_vllm(self):
+        # Exercise the container's Python bootstrap with local import stubs.
+        for package, module, name in (("mooncake", "store", "MooncakeDistributedStore"),
+                                      ("kvcache_trace", "force_tokens", "ForcedSequenceLogitsProcessor")):
+            folder = self.out / package
+            folder.mkdir()
+            (folder / "__init__.py").touch()
+            (folder / (module + ".py")).write_text(name + " = object\n")
+        entry = (nof.SCRIPTS / "entry.sh").read_text()
+        script = entry.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        script = script.replace("/opt/ali-template.json", "template.json").replace(
+            "/var/log/mooncake/mooncake-effective.json", "effective.json")
+        (self.out / "template.json").write_text("{}")
+        for strict, supported, ok in (("1", False, False), ("0", False, True), ("1", True, True)):
+            if supported:
+                with (self.out / "mooncake/store.py").open("a") as store:
+                    store.write("_nof_strict_pool_supported = True\n")
+            env = dict(os.environ, MC_NOF_WHOLE_POOL_STRICT=strict, URMA_DEVICE="udma0",
+                       MOONCAKE_CONFIG_PATH="config.json")
+            result = subprocess.run([sys.executable, "-B", "-c", script], cwd=self.out,
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+            if not ok:
+                self.assertIn("wheel", result.stderr)
+                self.assertFalse((self.out / "config.json").exists())
 
     def test_44_namespaces(self):
         cfg = json.loads((ROOT / "Services-Deployment-ali/cluster.json").read_text())

@@ -1,5 +1,7 @@
 # AliKV · Docker NoF 测试
 
+4090D 的两节点读回实验见 [纯 peer-memory 配置和整池注册复验](NoF-peer.md)。现场使用 node1 和 node4，下面的示例拓扑及镜像标签与现场有差异。
+
 希望从一台电脑管理所有服务时，请使用 [WebUI 集中管理](WebUI.md)。本文介绍单机 CLI 和两种入口共用的实跑条件。
 
 使用团队的 `~/nof/upstream/mooncake-vesegment` 和 `~/nof/spdk`。本次按本地源码 dc5d301d 和 44fca8a72 核对。保留 [Official_pipeline.md](../Official_pipeline.md) 的 Qwen3-8B、forced 回放及第 3 节拓扑。JD 参照 `6.mooncake-vesegment/k8s_deploy/` 下的两套 rank 服务。所有命令在各自节点本地执行。无需 Kubernetes 或远端控制器。

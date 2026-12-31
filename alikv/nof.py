@@ -15,6 +15,15 @@ CLAIMS = "/var/lib/mooncake/nof-nvme-claims"
 MOUNT = "/opt/alikv"
 BIN = "/home/Mooncake/outputs/bin"
 
+# UB and SPDK use different strings. Unknown values can silently enable
+# staging or DMA-BUF. Apply the same policy to older saved NoF profiles.
+PEER_ENV = {
+    "MC_UB_GPU_MODE": "gdr-peermem",
+    "MC_UB_TRANSPORT_CPU_STAGING": "0",
+    "MC_NOF_GPU_REG_MODE": "peer",
+    "MC_NOF_GPU_STAGING_FALLBACK": "0",
+}
+
 
 def validate(c):
     cfg, mode = c.nof, c.mode
@@ -151,6 +160,14 @@ def command(c, node, role, args, selected_bdfs=None):
         env.update(v8["common"])
         env.update(v8["requester"])
         env.update(cfg["initiator_env"])
+        for key, expected in PEER_ENV.items():
+            require(env.setdefault(key, expected) == expected,
+                    f"NoF 纯 peer-memory 测试要求 {key}={expected}")
+        pool = env.setdefault("MC_NOF_WHOLE_POOL_REGISTER", "1")
+        strict = env.setdefault("MC_NOF_WHOLE_POOL_STRICT", pool)
+        require(pool in ("0", "1") and strict == pool,
+                "MC_NOF_WHOLE_POOL_REGISTER 和 MC_NOF_WHOLE_POOL_STRICT 必须同时为 1，"
+                "仅逐 IO 对照组同时设为 0")
         env["MC_URMA_LOG_REDIRECT"] = "1"
         env["ALI_LIB_PREFIX"] = env.pop("LD_LIBRARY_PATH")
         if not mode["vsegment"]:

@@ -16,8 +16,12 @@ fi
 python3 - <<'PY'
 import json, os
 from pathlib import Path
+import mooncake.store as store
 from mooncake.store import MooncakeDistributedStore
 from kvcache_trace.force_tokens import ForcedSequenceLogitsProcessor
+if os.environ.get("MC_NOF_WHOLE_POOL_STRICT") == "1":
+    if not getattr(store, "_nof_strict_pool_supported", False):
+        raise SystemExit("当前 Mooncake wheel 缺少严格整池注册能力，请核对 GPU Direct 构建及 SPDK 整池接口")
 cfg = json.loads(Path("/opt/ali-template.json").read_text())
 cfg["device_name"] = os.environ["URMA_DEVICE"]
 text = json.dumps(cfg, indent=2)
