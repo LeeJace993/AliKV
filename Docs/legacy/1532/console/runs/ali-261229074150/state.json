@@ -1,0 +1,80 @@
+{
+  "options": {
+    "scenario": "nof-2node",
+    "tag": "ali-261229074150",
+    "batch": "replay",
+    "count": 32,
+    "concurrency": [
+      8
+    ],
+    "devices": {
+      "node1": "auto",
+      "node3": "auto"
+    },
+    "disks": {
+      "node3": []
+    },
+    "disks_per_target": 7,
+    "ports": {
+      "rpc": 17701,
+      "metrics": 17702,
+      "cvm": 17703,
+      "etcd": 17779,
+      "peer": 17780,
+      "target": 4420,
+      "vllm": 8000,
+      "prometheus": 19090,
+      "grafana": 13000
+    },
+    "tuning": {
+      "NOF_REACTOR_COUNT": 6,
+      "NOF_IOBUF_LARGE_BUFSIZE": 1048576,
+      "NOF_IOBUF_LARGE_COUNT": 2048,
+      "SPDK_URMA_RECV_JFC_COUNT": 6,
+      "MC_NOF_WORKERS": 8,
+      "MC_NOF_QPAIRS_PER_SEGMENT": 4,
+      "MC_NOF_SUBMIT_CHUNK_BYTES": 8388608,
+      "MC_NOF_INFLIGHT_BYTES_LIMIT": 104857600
+    },
+    "runtime_image": "mooncake-runtime-nof-vsegment:202612091147.a09e1bd0c",
+    "vllm_image": "alikv-vllm-nof:local"
+  },
+  "action": "precheck",
+  "request_id": "1618cce19fcc82f1ebd8a0fe116c1a3f",
+  "message": "操作未全部完成，请检查各节点日志",
+  "locked": false,
+  "stopped": false,
+  "checked": false,
+  "tickets": {},
+  "results": {},
+  "selections": {},
+  "nodes": {
+    "node1": {
+      "status": "失败",
+      "log": "prometheus sha256:ea3d5339d140c55f83790a907da1f4bd928cc6037803ff729ae070d3ff169707\ngrafana sha256:8d03f4432357950a9c6b97ca72705049a6788257bfee00039a445906a1ef1b2b\n失败，保留现场 docker image 失败 Error response from daemon: No such image: alikv-vllm-nof:local\n\n"
+    },
+    "node3": {
+      "status": "失败",
+      "log": "失败，保留现场 docker image 失败 Error response from daemon: No such image: mooncake-runtime-nof-vsegment:202612091147.a09e1bd0c\n\n"
+    }
+  },
+  "config_id": "ad6e90d64324a8fb",
+  "roles": {
+    "node1": [
+      "prometheus",
+      "grafana",
+      "vllm"
+    ],
+    "node3": [
+      "etcd",
+      "master",
+      "target"
+    ]
+  },
+  "grafana": "http://141.61.84.245:13000/d/alikv",
+  "prometheus": "http://141.61.84.245:19090",
+  "master": "http://141.61.84.149:17702/metrics",
+  "vllm": "http://141.61.84.245:8000/metrics",
+  "busy": false,
+  "interrupted": false
+}

@@ -1,5 +1,7 @@
 # AliKV 测试工具
 
+> 文档入口：[Docs/README.md](Docs/README.md)（项目进展、阻塞点、编译部署流程、文档地图）。
+
 ## 从一个 WebUI 管理 AliKV
 
 在有免密登录权限的 **Windows 管理机** 上启动一次。Linux 节点按需执行 Docker 部署和压测，无需逐台安装 AliKV、启动 WebUI 或常驻服务。需要 Python 3.10+ 和已有免密配置的 OpenSSH。
@@ -8,19 +10,19 @@
 python ali_bench.py webui --port 8310 --open
 ```
 
-也可双击 `start-webui.cmd`。打开 [http://127.0.0.1:8310](http://127.0.0.1:8310/)。默认读取仓库根目录的 [settings.json](settings.json)，以 `root`、端口 `22` 和管理机的 `~/.ssh/urma_diag_key` 连接。可在「连接设置」核对每台机器的目标和私钥路径。详见 [WebUI 连接与操作](runbook/WebUI.md)。
+也可双击 `start-webui.cmd`。打开 [http://127.0.0.1:8310](http://127.0.0.1:8310/)。默认读取仓库根目录的 [settings.json](settings.json)，以 `root`、端口 `22` 和管理机的 `~/.ssh/urma_diag_key` 连接。可在「连接设置」核对每台机器的目标和私钥路径。详见 [WebUI 连接与操作](Docs/06_2026-12-29_WebUI.md)。
 
-**首次跑两节点，请先看[现场状态与镜像准备](runbook/Images.md)。** 默认镜像名对应仓库提供的构建产物。Windows 控制台的「部署参数 → 镜像」支持检查输入和在 node1 构建 vLLM、runtime。构建后需把 runtime 分发到 node3。2026-12-29 的现场报告显示，node1 的显存和 8000 端口仍被占用。
+**首次跑两节点，请先看[现场状态与镜像准备](Docs/05_2026-12-29_Images_镜像准备.md)。** 默认镜像名对应仓库提供的构建产物。Windows 控制台的「部署参数 → 镜像」支持检查输入和在 node1 构建 vLLM、runtime。构建后需把 runtime 分发到 node3。2026-12-29 的现场报告显示，node1 的显存和 8000 端口仍被占用。
 
 在「服务部署」选择场景，检查连接并展开镜像列表，预检后核对盘清单，再启动服务。随后在「SWE 回放」运行测试，在「日志与结果」查看汇总和监控。结束时采集并停止该轮。
 
 - 两节点默认只使用 node1 和 node3，node3 提供 7 块 SSD，关闭 VSegment、ReadCache 和文件 offload。
 - 四节点默认每台 11 块盘，每卷 4 成员。SSD_COUNT 和成员数可在界面调整。设备保留 auto，BDF 可留空。**压测会覆盖选中的盘，启动前需核对预检清单。**
-- 使用团队的 Mooncake NoF、SPDK、nof_register 和 [Official_pipeline.md](Official_pipeline.md) 的 Qwen3-8B 强制回放。业务镜像、模型和测试硬件仍需在现场备好。
+- 使用团队的 Mooncake NoF、SPDK、nof_register 和 [Official_pipeline.md](Docs/reference/Official_pipeline.md) 的 Qwen3-8B 强制回放。业务镜像、模型和测试硬件仍需在现场备好。
 
 ## 独立命令行和离线配置
 
-[NoF 操作手册](runbook/NoF.md) 说明节点本地 CLI 和硬件前置条件。原 [DRAM 操作手册](runbook/DRAM.md) 保留。以下命令显式传入场景名时生成离线 HTML 或打印计划。
+[NoF 操作手册](Docs/17_2026-12-31_NoF_runbook.md) 说明节点本地 CLI 和硬件前置条件。原 [DRAM 操作手册](Docs/02_2026-12-28_DRAM_runbook.md) 保留。以下命令显式传入场景名时生成离线 HTML 或打印计划。
 
 ```bash
 python3 ali_bench.py ui --scenario nof-vsegment-4node
@@ -89,4 +91,4 @@ render 的文件位于 `outputs/demo/render/`。实际 start 从同一份配置�
 
 ## 历史资料
 
-[HANDOFF.md](HANDOFF.md) 保存原始现场记录。[legacy/](legacy/) 保存原版设计、配置、手册和旧脚本文本，仅供追溯。WebUI 从 SSH JSON 读取登录参数，再调用管理机的 OpenSSH。旧流程中的全局清理和宽匹配杀进程命令均未沿用。
+[HANDOFF_20261228.md](Docs/01_2026-12-28_HANDOFF_初始交接.md) 保存原始现场记录。[legacy/](legacy/) 保存原版设计、配置、手册和旧脚本文本，仅供追溯。WebUI 从 SSH JSON 读取登录参数，再调用管理机的 OpenSSH。旧流程中的全局清理和宽匹配杀进程命令均未沿用。

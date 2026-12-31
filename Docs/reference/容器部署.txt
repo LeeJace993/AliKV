@@ -1,0 +1,56 @@
+【控制面】Harbor部署
+https://wiki.huawei.com/domains/76578/wiki/168989/WIKI2026080712195114
+【Agent】Opencode本地部署（可选，如本地未部署，harbor会自动线上拉取）
+https://wiki.huawei.com/domains/76578/wiki/168989/WIKI2026080612182863
+【vLLM & KVCache】vllm & mooncake部署
+https://wiki.huawei.com/domains/76578/wiki/168989/WIKI2026090312676719
+部署完Harbor, Opencode, vllm, mooncake即可运行Agent bench, 如需观测数据，需要部署Prothemus & Grafana.
+【观测面】Prometheus & Grafana部署
+https://wiki.huawei.com/domains/76578/wiki/168989/WIKI2026091712929197
+
+任务运行测试
+创建运行yaml
+((harbor) ) [root@node2 configs]# vim teminal-portfolio-opencode.yaml 
+jobs_dir: jobs
+n_attempts: 1
+
+tasks:
+  - name: terminal-bench/portfolio-optimization
+
+agents:
+  - name: opencode
+
+    model_name: vllm/Qwen3-8B
+
+    env:
+      VLLM_API_KEY: local-token
+
+    kwargs:
+      opencode_config:
+        provider:
+          vllm:
+            name: Local-vLLM
+            npm: "@ai-sdk/openai-compatible"
+
+            options:
+              baseURL: "http://141.61.84.245:8000/v1"
+              apiKey: "{env:VLLM_API_KEY}"
+
+            models:
+              Qwen3-8B:
+                name: Qwen3-8B
+                limit:
+                  context: 30000
+                  output: 8192
+
+environment:
+  type: docker
+  delete: true
+  force_build: true
+
+orchestrator:
+  type: local
+  n_concurrent_trials: 1
+
+运行
+harbor run -c teminal-portfolio-opencode.yaml

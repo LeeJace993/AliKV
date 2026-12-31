@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>AliKV · NoF 测试配置</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f7;color:#18323f;font:15px/1.6 system-ui,sans-serif}
+main{max-width:1020px;margin:auto;padding:36px 22px}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header{border-bottom:1px solid #c9d6db;padding-bottom:22px}
+strong,small{color:#04675c}small,code,textarea,input{font-family:ui-monospace,monospace}
+h1,h2,p{margin:0}h1{font-size:28px}h2{font-size:18px;margin-bottom:10px}
+p{color:#526975}section{background:white;border:1px solid #d8e2e5;border-radius:12px;padding:22px;margin:18px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:14px 0}
+article{border-top:1px solid #d8e2e5;padding:14px 0 4px}
+label{display:block;font-weight:550;font-size:14px}
+input,textarea{background:#f9fbfc;border:1px solid #b6c8cf;padding:10px;width:100%;margin:5px 0;font-size:15px;color:inherit;border-radius:6px;resize:vertical}
+input:focus,textarea:focus{outline:2px solid #007468}
+.row label{flex:1;min-width:170px}.row .pci{flex:3;min-width:min(330px,100%)}
+button{background:#05665c;color:white;border:none;border-radius:7px;padding:13px 22px;font-weight:650;cursor:pointer}
+button:disabled{background:#a6b4ba;cursor:default}
+#message{max-width:640px;color:#874610}footer{padding:4px 0 22px}
+small{font-size:14px}code{overflow-wrap:anywhere} [hidden]{display:none}
+</style>
+<main>
+<header><div><strong>AliKV　/　NoF</strong><h1 id="title"></h1></div><code>nof-2node</code></header>
+<section id="geometry">
+<h2>VSegment 布局</h2>
+<div class="grid" id="parameters"></div>
+<strong id="total"></strong>
+<p>成员数是每个卷使用的物理段数。每个卷的实际主机分布要看 Master 返回的布局。</p>
+</section>
+<section>
+<h2>节点与设备</h2>
+<p id="tip"></p>
+<p>只填允许覆盖数据的专用 NVMe 整盘。每行一个 PCI BDF，也可用空格或逗号分隔。不同主机可使用相同 BDF。</p>
+<div id="nodes"></div>
+</section>
+<section>
+<h2>本机镜像</h2>
+<div class="grid" id="images"></div>
+<p>镜像名须与节点已有镜像一致。页面不连接 Docker，不发起部署，也不检查磁盘内容。</p>
+</section>
+<footer><div id="message" role="status"></div><button id="save" disabled>下载配置文件</button></footer>
+<code id="plan"></code>
+</main>
+<script>
+"use strict"
+const cfg = {"nodes": {"node1": "141.61.84.245", "node2": "141.61.84.247", "node3": "141.61.84.149", "node4": "141.61.84.151"}, "server": "node1", "clients": ["node2", "node3", "node4"], "driver": "node2", "ports": {"rpc": 50055, "metadata": 18015, "metrics": 19005, "client": 8975, "vllm": 8000, "prometheus": 19090, "grafana": 13000}, "images": {"master": "codeagent-mooncake-master:v1.2", "client": "bde3cf612ea0", "vllm": "codeagent-vllm:v1.1", "prometheus": "prom/prometheus:v1.1", "grafana": "grafana/grafana-enterprise:v1.1"}, "share": "/home/w50061600/share", "cuda": "/usr/local/cuda-12.9", "ssd": "/mnt/ssd", "min_ssd_free_gib": 220, "model": "Qwen3-8B", "device": "bonding_dev_0", "memory_gib": 144, "timeout_s": 900, "capacity_metric": "master_total_capacity_bytes", "replay_root": "/home/y00909761/KVCacheBenchmark", "v8": {"common": {"MC_RPC_PROTOCOL": "tcp", "MC_YLT_URMA_ENABLE": "0", "MC_STORE_PARTITION_SLOT_COUNT": "32", "MC_RPC_CLIENT_IO_THREADS": "16", "MC_YLT_RPC_POOL_WARMUP": "true", "MC_YLT_RPC_POOL_IDLE_TIMEOUT_MS": "3000000", "MC_YLT_LOG_PATH": "/var/log/mooncake/ylt-rpc.log"}, "transport": {"MC_URMA_LOG_REDIRECT": "1", "MC_URMA_BONDING_MULTIPATH_ENABLE": "on", "MC_UB_NUMA_AFFINITY_ENABLE": "on", "MC_UB_NUMA_NODES": "0", "MC_UB_ELECTRICAL_NETWORK_ENABLE": "false"}, "service": {"MC_RPC_TIMEOUT_MS": "1000", "MC_RPC_CONNECT_TIMEOUT_MS": "1000", "MC_YLT_RPC_POOL_MAX_CONNECTION": "16", "MC_YLT_RPC_POOL_WARMUP_CONNECTIONS": "16", "MC_YLT_RPC_POOL_SHORT_IDLE_TIMEOUT_MS": "100000"}, "requester": {"MC_RPC_TIMEOUT_MS": "30000", "MC_RPC_CONNECT_TIMEOUT_MS": "30000", "MC_YLT_RPC_POOL_MAX_CONNECTION": "24", "MC_YLT_RPC_POOL_WARMUP_CONNECTIONS": "24", "MC_YLT_RPC_POOL_SHORT_IDLE_TIMEOUT_MS": "10000000"}}, "nof": {"runtime_image": "mooncake-runtime-nof-vsegment:202612091147.a09e1bd0c", "vllm_image": "alikv-vllm-nof:local", "hugepages": "/mnt/hugepages", "bdev": "nvme", "disks": {"node1": [], "node2": [], "node3": [], "node4": []}, "devices": {"node1": "auto", "node2": "auto", "node3": "auto", "node4": "auto"}, "ports": {"etcd": 17779, "peer": 17780, "rpc": 17701, "metrics": 17702, "cvm": 17703, "target": 4420}, "target_env": {"NOF_REACTOR_COUNT": "6", "NOF_IOBUF_LARGE_BUFSIZE": "1048576", "NOF_IOBUF_LARGE_COUNT": "2048", "NOF_NVME_DELAY_CMD_SUBMIT": "0", "SPDK_URMA_RECV_JFC_COUNT": "6", "SPDK_URMA_SEND_JFC_COUNT": "6", "NOF_WRITE_ACK_POLICY": "backend_complete", "NOF_DIRTY_MIB": "0", "NOF_READ_CACHE_MAX_IO_KIB": "0", "NOF_READ_CACHE_POPULATE_ON_WRITE": "0", "NOF_READ_CACHE_POLICY": "lru", "NOF_READ_CACHE_PROTECTED_PCT": "50", "NOF_MAX_PENDING_WRITES": "1024", "NOF_MAX_DIRTY_AGE_US": "1000000", "SPDK_URMA_TAIL_PROBE": "0", "SPDK_URMA_TARGET_PUSH_PROFILE": "0", "SPDK_URMA_TARGET_DUMP_SEC": "0", "SPDK_READCACHE_FILL_TRACE": "0", "SPDK_READCACHE_INLINE_WAITERS": "1"}, "initiator_env": {"MC_NOF_SUBMIT_CHUNK_BYTES": "8388608", "MC_NOF_INFLIGHT_BYTES_LIMIT": "104857600", "MC_NOF_WORKERS": "8", "MC_NOF_QPAIRS_PER_SEGMENT": "4", "MC_NOF_WHOLE_POOL_REGISTER": "1", "MC_VSEGMENT_CREATE_RETRY_TIMEOUT_MS": "5000"}}, "scenarios": {"nof-2node": {"master": "node3", "driver": "node1", "targets": ["node3"], "suite": "replay", "forced": true, "offload": false, "urma_dev": "raw", "read_cache_mib": 0, "vsegment": false}, "nof-vsegment-4node": {"master": "node3", "driver": "node1", "targets": ["node1", "node2", "node3", "node4"], "suite": "replay", "forced": true, "offload": false, "urma_dev": "bond", "read_cache_mib": 512, "vsegment": true, "disks_per_target": 11, "member_count": 4, "stripe_bytes": 1048576, "extent_bytes": 120022106112, "initial_count": 5, "alignment": 4096}, "official-dram": {"segment_gib": 128, "offload": false, "forced": true, "driver": "node1", "suite": "replay", "requester_offload": true}, "dram-v8": {"segment_gib": 128, "offload": false, "forced": true, "driver": "node1", "suite": "replay", "v8": true, "requester_offload": true}, "dram": {"segment_gib": 128, "offload": false, "forced": true}, "hbm": {"segment_gib": 0, "offload": false, "forced": false}, "ssd": {"segment_gib": 5, "offload": true, "forced": false}}, "env": {"MC_STORE_CLIENT_SETUP_RETRIES": "3", "MC_SLICE_SIZE": "1048576", "MC_MAX_WR": "32", "MC_WORKERS_PER_CTX": "2", "MC_NUM_CQ_PER_CTX": "2", "MC_URMA_BONDING_MULTIPATH_ENABLE": "off", "MC_URMA_TRANS_MODE": "RM", "MC_YLT_RPC_POOL_WARMUP": "1", "MC_OFFLOAD_RPC_THREAD_NUM": "16", "MOONCAKE_OFFLOAD_USE_URING": "0", "MOONCAKE_OFFLOAD_BUCKET_KEYS_LIMIT": "1"}, "harbor": {"code": "/home/s30085340/codeagent", "venv": "/root/venvs/harbor", "config": "configs/terminal-arm64-opencode.yaml", "terminal": {"root": "/home/terminal-bench-2-1", "list": "local-ready-tasks.txt"}, "swebench": {"root": "/home/swe-bench-verified-arm64", "list": "imported-arm64.txt"}}}
+const scenario = "nof-2node"
+const mode = cfg.scenarios[scenario], nof = cfg.nof
+const $ = id => document.getElementById(id)
+const filename = scenario + ".json"
+function field(parent, label, id, value, type="text") {
+    const wrap = document.createElement("label")
+    wrap.textContent = label
+    const box = document.createElement(type === "multi" ? "textarea" : "input")
+    if (type === "multi") {
+        wrap.className = "pci"
+        box.rows = 3
+        box.placeholder = "格式示例 0000:xx:00.0"
+    } else {
+        box.type = type
+        if (type === "number") box.min = 0
+    }
+    box.id = id
+    box.value = value
+    wrap.append(box)
+    parent.append(wrap)
+    return box
+}
+$("title").textContent = mode.vsegment ? "四节点 VSegment 配置" : "两节点裸 NoF 配置"
+$("tip").textContent = mode.vsegment ? "光组网使用 bonding 设备，SPDK 选择 BALANCE + IODIE。" :
+    "裸端口使用 udma 设备。关闭 VSegment 和 ReadCache。"
+$("plan").textContent = "python3 ali_bench.py plan --scenario " + scenario + " -c " + filename
+const params = {
+    disks_per_target:"每台 Target 盘数", member_count:"每卷成员数", initial_count:"每分区预建卷数",
+    read_cache_mib:"每台 ReadCache (MiB)", stripe_bytes:"条带大小 (B)", extent_bytes:"每成员 extent (B)"
+}
+if (mode.vsegment) {
+    for (const [key, label] of Object.entries(params)) field($("parameters"), label, key, mode[key], "number")
+} else $("geometry").hidden = true
+const nodes = [...new Set([cfg.server, ...mode.targets])]
+for (const node of nodes) {
+    const card = document.createElement("article")
+    const title = document.createElement("strong")
+    title.textContent = [node, cfg.nodes[node], node === cfg.server ? "vLLM" : "",
+        node === mode.master ? "Master" : "", mode.targets.includes(node) ? "Target" : ""].filter(Boolean).join(" · ")
+    const row = document.createElement("div")
+    row.className = "row"
+    card.append(title, row)
+    $("nodes").append(card)
+    field(row, "URMA 设备", "dev-" + node, nof.devices[node])
+    if (mode.targets.includes(node)) field(row, "专用盘 BDF", "pci-" + node, nof.disks[node].join("\n"), "multi")
+}
+field($("images"), "Mooncake / SPDK", "runtime_image", nof.runtime_image)
+field($("images"), "vLLM / NoF", "vllm_image", nof.vllm_image)
+function validate() {
+    const errors = []
+    if (mode.vsegment) {
+        for (const key of Object.keys(params)) {
+            const value = $(key).valueAsNumber
+            if (!Number.isSafeInteger(value) || value < (key === "read_cache_mib" ? 0 : 1)) errors.push(params[key] + " 无效")
+            mode[key] = value
+        }
+        const count = mode.disks_per_target * mode.targets.length
+        if (mode.member_count > count) errors.push("成员数超过物理段总数")
+        if (mode.stripe_bytes % mode.alignment || mode.extent_bytes % mode.stripe_bytes) errors.push("条带或 extent 未对齐")
+        if (mode.read_cache_mib && mode.read_cache_mib < mode.disks_per_target) errors.push("开启缓存后每盘至少需要 1 MiB")
+        $("total").textContent = count + " 个预期 NSID　·　每卷 " + mode.member_count + " 个成员"
+    }
+    for (const node of nodes) {
+        const dev = $("dev-" + node).value.trim()
+        const valid = mode.vsegment ? /^bonding_dev_[0-9]+$/ : /^udma[\w.-]+$/
+        if (dev !== "auto" && !valid.test(dev)) errors.push(node + " 设备类型不匹配")
+        nof.devices[node] = dev
+        if (!mode.targets.includes(node)) continue
+        const list = $("pci-" + node).value.toLowerCase().split(/[\s,，]+/).filter(Boolean)
+        if (!list.length || (mode.vsegment && list.length !== mode.disks_per_target)) errors.push(node + " 已填 " + list.length + " 块盘，请核对数量")
+        if (new Set(list).size !== list.length || list.some(b => !/^[a-f0-9]{4}:[a-f0-9]{2}:[a-f0-9]{2}\.[0-7]$/.test(b))) errors.push(node + " BDF 重复或格式错误")
+        nof.disks[node] = list
+    }
+    for (const k of ["runtime_image", "vllm_image"]) {
+        nof[k] = $(k).value.trim()
+        if (!nof[k]) errors.push("请填写镜像名")
+    }
+    if (nof.bdev !== "nvme") errors.push("本页只导出 NVMe 实盘配置")
+    $("message").textContent = errors[0] || "配置格式通过，请在每台主机执行 precheck。"
+    $("save").disabled = errors.length > 0
+    return !errors.length
+}
+document.addEventListener("input", validate)
+$("save").onclick = () => {
+    if (!validate()) return
+    const a = document.createElement("a")
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(cfg, null, 2) + "\n"], {type:"application/json"}))
+    a.download = filename
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+}
+validate()
+</script>
+</html>

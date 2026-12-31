@@ -1,0 +1,263 @@
+顺序：1.确认启动Prothemeus & Grafana
+2.确认之前的Mooncake日志有没有采集
+3.确认vllm 、mooncake已经结束进程
+4.Mooncake日志采集了、vllm 、mooncake已经结束进程，就可以数据清理
+5.按顺序运行master、client、vllm
+6.确认Prothemeus 监控到master、vllm
+7.247节点启动Harbor
+启动Prothemeus & Grafana
+245：
+docker start prometheus
+docker start grafana
+Prometheus Time Series Collection and Processing Server
+ 
+如果vllm & mooncake都是绿色说明监控成功
+启动 vllm & mooncake
+场景一：HBM
+只需要启动vllm
+命令
+Qwen3-8B: 245
+docker exec -it codeagent-vllm-1 bash
+
+cd /workspace/share
+
+bash start_vllm_back.sh
+tail -f vllm_8b_nocache.log
+
+Qwen3.8-27B-FP8: 247
+docker exec -it codeagent-vllm-qwen3.8-1 bash
+
+cd /workspace/share
+
+bash start_vllm_qwem3.8.sh
+场景二：DRAM
+需要启动vllm, mooncake_master, mooncake_client
+命令
+#DRAM
+# mooncake_master: 245
+docker exec -it codeagent-mooncake-master-1 bash
+
+cd /workspace/share
+bash run_master_dram.sh > /var/log/mooncake/dram_master.log 2>&1 &
+spdiag start
+tail -f /var/log/mooncake/dram_master.log       #日志
+
+# mooncake_client: 三节点
+docker exec -it codeagent-mooncake-ssd-client-1 bash
+
+cd /workspace/share
+bash run_dram_client.sh > /var/log/mooncake/dram_client.log 2>&1 & ## 每个节点提供的内存为128GB
+spdiag start
+
+# vllm: 
+Qwen3-8B: 245
+docker exec -it codeagent-vllm-1 bash
+
+cd /workspace/share
+bash start_vllm_mooncake_ub_force.sh
+tail -f vllm_8b.log       #日志
+
+Qwen3.8-27B-FP8: 247
+docker exec -it codeagent-vllm-qwen3.8-1 bash
+cd /workspace/share
+bash start_vllm_qwen3.8_mooncake_ub.sh
+spdiag start
+ps aux | grep mooncake_client
+ps aux | grep mooncake_master
+ps aux | grep vllm
+pkill -f mooncake_client #mooncake_client全部杀了
+pkill -f mooncake_master 
+场景三：SSD
+需要启动vllm, mooncake_master, mooncake_client
+命令
+#SSD
+# mooncake_master: 245
+docker exec -it codeagent-mooncake-master-1 bash
+
+cd /workspace/share
+
+bash run_master.sh > /var/log/mooncake/dram_master.log 2>&1 &
+
+spdiag start
+tail -f /var/log/mooncake/dram_master.log
+# mooncake_client: 三节点
+docker exec -it codeagent-mooncake-ssd-client-1 bash
+
+cd /workspace/share
+
+bash run_ssd_client.sh > /var/log/mooncake/dram_client.log 2>&1 & #每个节点提高的内存为2GB
+
+spdiag start
+
+# vllm: 
+Qwen3-8B: 245
+docker exec -it codeagent-vllm-1 bash
+
+cd /workspace/share
+
+bash start_vllm_mooncake_ub.sh
+tail -f vllm_8b.log   
+
+Qwen3.8-27B-FP8: 247
+docker exec -it codeagent-vllm-qwen3.8-1 bash
+
+cd /workspace/share
+
+bash start_vllm_qwen3.8_mooncake_ub.sh
+
+spdiag start
+启动Harbor-247节点
+1 swe bench 启动脚本
+20代表任务数量，4 代表，并发数量，可以自行修改
+cd /home/s30085340/codeagent
+source ~/venvs/harbor/bin/activate
+./run_terminal_batch.sh 89 32
+./run_swebench_batch.sh 128 128
+harbor view jobs --host 141.61.84.247      #网页
+数据采集
+Spdiag数据采集
+#各容器中：
+spdiag show
+Mooncake日志采集
+
+#245宿主机
+mkdir -p /home/p50065573/analysis_log/mc-vllm/mc-20261008-093828--89-64-r1-dram-vllm && \
+docker cp codeagent-vllm-1:/var/log/mooncake/. /home/p50065573/analysis_log/mc-vllm/mc-20261008-093828--89-64-r1-dram-vllm/
+mkdir -p /home/p50065573/analysis_log/mc-master/mc-20261008-093828--89-64-r1-dram-master && \
+docker cp codeagent-mooncake-master-1:/var/log/mooncake/. /home/p50065573/analysis_log/mc-master/mc-20261008-093828--89-64-r1-dram-master/
+
+#各client宿主机：
+mkdir -p /home/p50065573/analysis_log/mc-client/mc-20261008-093828--89-64-r1-dram-client && \
+docker cp codeagent-mooncake-ssd-client-1:/var/log/mooncake/. /home/p50065573/analysis_log/mc-client/mc-20261008-093828--89-64-r1-dram-client/
+
+#处理,245节点宿主机：
+python3 /home/p50065573/analysis_log/scripts/mooncake_batch_analyze.py \
+    -i /home/p50065573/analysis_log/mc-vllm/ \
+    -o /home/w50061600/share/analysis_log/output/output_0930/
+
+python3 /home/p50065573/analysis_log/scripts/mooncake_batch_analyze.py \
+    -i /home/p50065573/analysis_log/test/ -o /home/p50065573/analysis_log/output test/
+Grafana数据采集（导出csv脚本使用）
+1.连接服务器（141.61.84.245）
+
+2.看容器是否存在
+
+docker ps -a | grep prometheus
+
+docker ps -a | grep grafana
+
+3.如容器存在但已停止
+
+docker start prometheus
+
+docker start grafana
+4.上传脚本（141.61.84.245已经有了，不用，服务器没有或者脚本更改要重新上传）
+本地电脑脚本所在文件夹打开终端输入
+scp grafana_export_v6_Benchmark.py root@141.61.84.245:/home/p50065573/
+密码：
+Huawei12#$（失效）
+注意Prothemeus 只保存15天内数据，应及时导出
+5.运行
+
+141.61.84.245终端输入
+
+cd /home/p50065573
+
+rm -rf /home/p50065573/output
+
+python3 grafana_export_v6_Benchmark.py -from "2026-10-08 9:40:30" -to "2026-10-08 10:02:00" -o output
+#（时间可改）
+
+  使用示例：
+  # 方式1：用绝对时间
+
+  python3 grafana_export_v6_Benchmark.py -from "2026-08-17 10:00:00" -to "2026-08-17 11:00:00" -o output
+  # 方式2：用相对时间
+
+  python3 grafana_export_v6_Benchmark.py -from "now-60m" -to "now" -o output
+  # 方式3：用分钟数
+
+  python3 grafana_export_v6_Benchmark.py -t 60 -o output
+#多个：
+python3 grafana_export_v6_Benchmark.py \
+  -from "2026-11-03 12:16:09" -to "2026-11-03 13:14:18" \
+  -from "2026-11-03 14:48:02" -to "2026-11-03 15:22:21" \
+  -from "2026-11-03 11:36:00" -to "2026-11-03 12:11:01" \
+  -from "2026-11-03 10:12:38" -to "2026-11-03 10:47:43" \
+  -from "2026-10-22 19:05:16" -to "2026-10-22 20:25:16" \
+  -o output
+
+
+控制取值间隔：
+
+在脚本 query_panel_data 函数里，每个 query 的 intervalMs 控制取值间隔：
+
+ 
+
+  base_query = {
+
+      ...
+
+      "intervalMs": target.get("intervalMs", 60000),  # 60000ms = 1分钟
+
+      "maxDataPoints": target.get("maxDataPoints", 1000),
+
+  }
+
+ 
+
+  60000 是默认值（1分钟一个点）。intervalMs 越小，数据点越密。
+ 
+6.csv传本地电脑
+本地电脑文件夹终端输入
+scp -r root@141.61.84.245:/home/p50065573/output ./
+密码：
+Huawei12#$（已失效）
+ 
+output应该会出现在文件夹
+summary_all_panels是汇总
+7.Excel导入
+ 
+数据清理（建议先做）
+Mooncake
+日志：
+#各容器：
+rm -rf /var/log/mooncake/*
+
+#SSD数据：
+#各容器：
+rm -rf /mnt/ssd/*
+#重启mooncake master
+
+#检查数据清理
+for c in codeagent-mooncake-master-1 codeagent-mooncake-ssd-client-1 codeagent-vllm-1; do
+  printf "%-35s " "$c"
+  docker exec "$c" sh -c '
+    for d in /var/log/mooncake /mnt/ssd; do
+      if [ ! -d "$d" ]; then
+        printf "%s=NO_DIR " "$d"
+      elif [ -z "$(ls "$d" 2>/dev/null)" ]; then
+        printf "%s=EMPTY " "$d"
+      else
+        printf "%s=HAS_DATA " "$d"
+      fi
+    done
+    echo
+  '
+done
+
+HBM数据：
+重启vllm
+
+DRAM数据：
+重启mooncake_client
+
+删除247上harbor之前起的容器
+#有没有运行中的 __env-main
+docker ps --format '{{.Names}}' | grep '__env-main'
+# 2. 删除（-r 让空列表不报错）
+docker ps -a --format '{{.Names}}' | grep '__env-main' | xargs -r docker rm -f
+
+# 3. 验证
+docker ps -a --format '{{.Names}}' | grep -c '__env-main'   # 应为 0
+
